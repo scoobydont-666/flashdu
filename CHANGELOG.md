@@ -3,6 +3,7 @@
 ## 1.1.1 · candidate
 
 - Respect Linux mount IDs, track device and inode pairs throughout the graph and recheck speculative allocations after close.
+- Add an optional single filesystem mark with automatic inotify fallback and expose its coverage in `kernel` and `status`.
 - Limit directory move work to affected hard links. Recover from queue overflow with backoff and reclaim pinned WAL space after readers leave.
 - Publish monotonic heartbeats without idle disk writes. Use `watch --sample-idle` to keep recording volume observations between changes.
 - Support symlinked query prefixes, binary and decimal block units, status exit codes, service readiness and watchdog notifications.

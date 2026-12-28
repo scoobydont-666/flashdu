@@ -63,6 +63,18 @@ p50, p95, p99 and bootstrap confidence intervals. Run it on your target volume.
 python3 bench/workloads.py --samples 50 --runs 3 --tmpdir . > workloads.json
 ```
 
+### 1.1.1 development measurements
+
+In [50 warm rounds on ext4](results/v1.1.1/README.md), Flashdu summarized
+100,000 mixed entries in **1.17 ms** at the median. GNU du took 256.83 ms.
+That 219× speedup applies to the root summary. The depth-eight subtree
+measured 53×, a long name requiring SQLite measured 8.1×, and a full
+listing measured 2.8×. Initial indexing took 1.52 seconds.
+
+The watcher made no writes during 65 idle seconds. At 100 writes per second
+it used 4.3% of one CPU core in that trial. The [raw measurements](results/v1.1.1/workloads.json)
+include tails, uncertainty and the hard-link workload.
+
 ### Historical 1.1.0 baseline
 
 **1.433 ms for a million-file tree** on the original Linux host with 1.1.0. Each timing

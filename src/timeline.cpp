@@ -149,7 +149,7 @@ void timeline_record(DB& db, bool rebuilt) {
     // CROSS JOIN keeps the tiny dirty set on the outside of both loops.
     // Closing and replacing only changed intervals preserves history across
     // restarts without copying unchanged subtrees on every directory rename.
-    Stmt(db,R"SQL(
+    db.cached(R"SQL(
         UPDATE tl_dirs SET until_ms=? WHERE rowid IN (
             SELECT d.rowid FROM tl_changed c
             CROSS JOIN tl_dirs d INDEXED BY tl_current
@@ -159,7 +159,7 @@ void timeline_record(DB& db, bool rebuilt) {
               AND (n.id IS NULL OR d.parent<>coalesce(p.ino,0) OR d.parent_dev<>coalesce(p.dev,0) OR d.name<>n.name
                    OR d.allocated<>n.alloc OR d.apparent<>n.size OR d.items<>n.items))
     )SQL").bind(1,when).run();
-    Stmt(db,R"SQL(
+    db.cached(R"SQL(
         INSERT INTO tl_dirs(dev,ino,parent,name,at_ms,until_ms,allocated,apparent,items,parent_dev)
             SELECT n.dev,n.ino,coalesce(p.ino,0),n.name,?,9223372036854775807,n.alloc,n.size,n.items,coalesce(p.dev,0)
             FROM tl_changed c CROSS JOIN nodes n ON n.id=c.node
@@ -167,7 +167,7 @@ void timeline_record(DB& db, bool rebuilt) {
             WHERE NOT EXISTS (SELECT 1 FROM tl_dirs d WHERE d.dev=c.dev AND d.ino=c.ino
                               AND d.until_ms=9223372036854775807)
     )SQL").bind(1,when).run();
-    db.exec("DELETE FROM tl_changed");
+    db.cached("DELETE FROM tl_changed").run();
     if (!metadata(db,"tl_floor_ms")) db.put("tl_floor_ms",to_string(when));
     db.put("tl_last_ms",to_string(when));
     sample(db,when,rebuilt);

@@ -68,30 +68,37 @@ class Overflow(unittest.TestCase):
         try:
             initial, snapshot = check_ready()
             self.assertEqual(initial["overflows"], 0)
-            proc.send_signal(signal.SIGSTOP)
-            try:
-                # Wait for the actual stop before sending events. Each rename
-                # produces MOVED_FROM + MOVED_TO, which cannot coalesce.
-                pid, status = os.waitpid(proc.pid, os.WUNTRACED)
-                self.assertEqual(pid, proc.pid)
-                self.assertTrue(os.WIFSTOPPED(status))
-                for _ in range(limit // 4 + 2):
-                    os.rename(left, right)
-                    os.rename(right, left)
+            # Exhaust three successive queues. Each new stream must cover
+            # the next mutation, even when the whole sequence happens in
+            # less than a normal reconciliation interval.
+            for attempt in range(1, 4):
+                proc.send_signal(signal.SIGSTOP)
+                try:
+                    # Wait for the actual stop before sending events. Each rename
+                    # produces MOVED_FROM + MOVED_TO, which cannot coalesce.
+                    pid, status = os.waitpid(proc.pid, os.WUNTRACED)
+                    self.assertEqual(pid, proc.pid)
+                    self.assertTrue(os.WIFSTOPPED(status))
+                    for _ in range(limit // 4 + 2):
+                        os.rename(left, right)
+                        os.rename(right, left)
 
-                # These names are not in any event the watcher can consume.
-                # Only reconciliation can discover them. Keep the timer off.
-                old.unlink()
-                new = root / "after"
-                new.mkdir()
-                payload = new / "payload"
-                payload.write_bytes(b"x" * 16385)
-                self.assertEqual(query("status", "--json")["generation"], initial["generation"])
-                self.assertEqual(query("--json", "-a", root), snapshot)
-            finally:
-                proc.send_signal(signal.SIGCONT)
+                    # These names are not in any event the watcher can consume.
+                    # Only reconciliation can discover them. Keep the timer off.
+                    old.unlink()
+                    new = root / f"after-{attempt}"
+                    new.mkdir()
+                    payload = new / "payload"
+                    payload.write_bytes(b"x" * 16385)
+                    self.assertEqual(query("status", "--json")["generation"], initial["generation"])
+                    self.assertEqual(query("--json", "-a", root), snapshot)
+                finally:
+                    proc.send_signal(signal.SIGCONT)
 
-            repaired, _ = check_ready(after=initial["generation"])
+                repaired, snapshot = check_ready(after=initial["generation"])
+                self.assertEqual(repaired["overflows"], attempt)
+                initial = repaired
+                old = payload
             # Verify the new directory has a working watch after recovery.
             payload.write_bytes(b"after repair")
             check_ready(after=repaired["generation"])

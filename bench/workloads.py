@@ -179,7 +179,7 @@ TOOLS = {
 }
 
 
-def optional_tools(names, path):
+def optional_tools(names, path, required=False):
     commands, details = {}, {}
     for name in names:
         exe = shutil.which(name)
@@ -197,20 +197,32 @@ def optional_tools(names, path):
         for flags in TOOLS[name]:
             cmd = [exe, *flags, path]
             try:
-                run(cmd)
+                _, output = run(cmd)
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                continue
+            if required and name in ("dua", "gdu") and competitor_bytes(output, path) is None:
+                details[name]["status"] = "unsupported byte summary"
                 continue
             commands[name] = cmd
             details[name].update(status="measured", flags=flags)
             break
+    if required:
+        missing = [f"{name} ({details[name]['status']})" for name in names if name not in commands]
+        if missing:
+            raise ValueError("required benchmark tools unavailable or unsupported: " + ", ".join(missing))
     return commands, details
 
 
-def competitor_bytes(output):
-    if len(output.splitlines()) != 1:
+def competitor_bytes(output, path):
+    """Accept one byte count for exactly the requested path or its basename."""
+    rows = output.splitlines()
+    if len(rows) != 1:
         return None
-    m = re.match(rb"^\s*(\d+)(?:\s*B)?\s+(?:/|\.)", output)
-    return int(m[1]) if m else None
+    # dua prints an explicit lowercase b. gdu may print just the leaf name.
+    m = re.fullmatch(rb"[ \t]*(\d{1,20})(?:[ \t]*[Bb])?[ \t]+(.+)", rows[0])
+    if not m or m[2] not in (os.fsencode(path), os.fsencode(path.name)):
+        return None
+    return int(m[1])
 
 
 def scenario(args, rng, path, command, name, totals=None):
@@ -231,7 +243,7 @@ def scenario(args, rng, path, command, name, totals=None):
         inodes = root_bytes([args.du, "--inodes", "-sx", path])
     others = {}
     if ordinary:
-        extra, others = optional_tools(args.tools, path)
+        extra, others = optional_tools(args.tools, path, args.require_tools)
         cmds.update(extra)
     for cmd in cmds.values():
         run(cmd)
@@ -250,7 +262,9 @@ def scenario(args, rng, path, command, name, totals=None):
                 ms, out = run(cmds[tool])
                 timings[tool].append(ms)
                 if tool in others:
-                    number = competitor_bytes(out)
+                    number = competitor_bytes(out, path)
+                    if number is None and args.require_tools and tool in ("dua", "gdu"):
+                        raise RuntimeError(f"unsupported byte summary from {tool} on {name}, sample {sample}")
                     if number != expected[0][0]:
                         optional_status[tool]["comparison"] = (
                             "scan only" if number is None else "different accounting")
@@ -414,7 +428,11 @@ def main():
     parser.add_argument("--churn-sec", type=positive, default=10)
     parser.add_argument("--cold-hook", type=Path, help="optional trusted isolated reset executable")
     parser.add_argument("--tools", default="auto", help="auto, none or comma-separated dua,gdu,dust,ncdu")
+    parser.add_argument("--require-tools", action="store_true",
+                        help="require the explicit --tools list, including raw byte support for dua and gdu")
     args = parser.parse_args()
+    if args.require_tools and args.tools in ("auto", "none"):
+        parser.error("--require-tools needs an explicit --tools list, e.g. --tools dua,gdu")
     args.du = shutil.which("du")
     if not args.du or b"GNU coreutils" not in run([args.du, "--version"])[1]:
         parser.error("GNU du required")
@@ -425,6 +443,15 @@ def main():
         [] if args.tools == "none" else list(dict.fromkeys(args.tools.split(","))))
     if set(args.tools) - TOOLS.keys():
         parser.error("unknown --tools option")
+    if args.require_tools:
+        # Probe a tiny target before spending minutes on the full fixtures.
+        with tempfile.TemporaryDirectory(dir=args.tmpdir, prefix="flashdu-bench-") as probe:
+            target = Path(probe).resolve()
+            (target / "sample").write_bytes(BLOCK)
+            try:
+                optional_tools(args.tools, target, required=True)
+            except ValueError as err:
+                parser.error(str(err))
     info = {"schema": "flashdu-workloads/v1",
             "environment": {"kernel": platform.release(), "architecture": platform.machine(),
                             "python": platform.python_version(),

@@ -7,7 +7,7 @@ PREFIX ?= $(HOME)/.local
 SOURCES := $(wildcard src/*.cpp)
 HEADERS := $(wildcard src/*.hpp)
 SANITIZE = -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -no-pie
-SUITES = integration churn overflow live startup kernel storage timeline intelligence observable governance multifs_and_regressions identity
+SUITES = integration churn overflow live startup kernel storage timeline intelligence observable governance multifs_and_regressions identity benchmark
 
 flashdu: client/front.cpp src/live.hpp flashdu-core
 	$(CXX) $(CPPFLAGS) -Os -fno-exceptions -fno-rtti -static -s -D_FORTIFY_SOURCE=2 -fstack-protector-strong client/front.cpp -o $@

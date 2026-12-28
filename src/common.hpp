@@ -1,6 +1,8 @@
 #pragma once
 #include <cstdint>
 #include <functional>
+#include <map>
+#include <memory>
 #include <string>
 #include <vector>
 #include <stdexcept>
@@ -20,8 +22,13 @@ struct Options {
     int max_age=120;
 };
 
+class Stmt;
 class DB {
+    std::map<std::string,std::unique_ptr<Stmt>> prepared;
 public:
+    // Only for a fixed set of hot SQL literals. Finish each use with run()
+    // or reset() before borrowing the same statement again.
+    Stmt& cached(const std::string& sql);
     sqlite3* handle = nullptr;
     // Keep this descriptor open through sqlite3_close. Closing a second
     // descriptor during a read transaction can release SQLite record locks.

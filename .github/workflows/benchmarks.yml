@@ -1,0 +1,47 @@
+name: Benchmark comparisons
+
+"on":
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - bench/**
+      - tests/benchmark.py
+      - .github/workflows/benchmarks.yml
+      - .github/ci/comparators.sh
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bench-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  measure:
+    name: Compare warm queries on Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and test workload adapters
+        run: |
+          make
+          python3 tests/benchmark.py
+      - name: Check third-party binaries against pinned upstream digests
+        run: bash .github/ci/comparators.sh
+      - name: Measure 50 paired rounds per workload
+        run: |
+          export PATH="$RUNNER_TEMP/comparators:$PATH"
+          python3 bench/workloads.py --tools dua,gdu --require-tools --samples 50 >workloads.json
+          jq -c '.trials[0] | {idle,churn,moves:(.moves|map_values(del(.samples_ms))),
+            queries:(.queries|map_values(.warm|{optional_baselines,median_speedup,speedup_ci95,
+              p50_ms:(.latency|map_values(.p50_ms))}))}' workloads.json
+      - name: Save raw measurements
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: workload-results-${{ github.sha }}
+          path: workloads.json
+          if-no-files-found: error
+          retention-days: 30

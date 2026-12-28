@@ -35,6 +35,22 @@ python3 bench/workloads.py --files 256 --hardlinks 128 --samples 2 \
 Pass `--binary /absolute/path/to/flashdu` to benchmark an installed package.
 The switch `--tools auto` uses locally available optional tools. Use
 `--tools dua,gdu` to choose a subset. Nothing is installed by the benchmark.
+To require both tools, run the following.
+
+```sh
+python3 bench/workloads.py --tools dua,gdu --require-tools --runs 3 --samples 100 > baselines.json
+```
+
+`--require-tools` takes an explicit list via `--tools`. It probes a small
+fixture before building the full tree. Missing tools, unsupported commands,
+a GNU du alias named `gdu`, or unusable byte output from `dua` or `gdu`
+fail the run. The preferred commands are `dua --format bytes aggregate
+--no-total PATH` and `gdu -n -c -p -s --no-prefix PATH`. The parser accepts
+one integer with an optional `b` or `B`, followed by the exact path or its
+basename. Tools can legitimately count directory allocation differently.
+A numeric mismatch still yields timing data marked `different accounting`
+and excludes the ratio. Scan-only adapters such as ncdu need only support
+the selected command.
 
 ## Queries
 
@@ -128,3 +144,11 @@ pays for scheduled reconciliation.
 Compare the internal p95 to the 10 ms move budget and the churn CPU figure
 to the 2% single-core target using the actual workload and host. Performance
 thresholds are intentionally separate from correctness CI.
+
+## Hosted comparisons
+
+[Benchmark comparisons](../.github/workflows/benchmarks.yml) runs on changes to
+the harness and by manual dispatch. It verifies pinned amd64 releases of dua
+and gdu in a temporary folder, then records 50 warm samples per scenario on a
+GitHub-hosted VM. The run retains the raw JSON for 30 days. Machine load varies
+across hosts. CI checks the answers independently of any speed target.

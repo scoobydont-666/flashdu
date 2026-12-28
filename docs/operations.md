@@ -138,7 +138,9 @@ libsqlite3-0 and libcrypto.so.3. On other systems rebuild locally.
   an index of file inodes. A directory stores precomputed distinct inode count,
   allocated bytes and apparent bytes. A directory-only SQL index avoids
   enumerating every file in a wide directory when listing subdirectories.
-* A single writer installs an inotify watch before enumerating each directory.
+* By default the writer installs an inotify watch before enumerating each directory.
+  With [`--fanotify-fs`](kernel.md#watch-a-large-directory-tree-with-a-single-mark)
+  the writer can instead map each directory handle under one filesystem mark.
   It reads filesystem metadata with directory descriptors and no-follow lookups.
   It drains events during initial traversal and reconciles queued changes.
 * The first notification starts a fixed 100 ms window. Multiple writes to the
@@ -148,7 +150,7 @@ libsqlite3-0 and libcrypto.so.3. On other systems rebuild locally.
   its watches. New subtrees must be read. Ambiguous moves can trigger a rebuild.
 * Shared inode groups track how many aliases reach each ancestor. A directory
   charges an inode when coverage goes from zero to one. Cross-parent moves
-  check shared groups and recompute coverage for affected inodes. Each subtree
+  use a per-directory reverse index to recompute only affected groups. Each subtree
   is an independent answer. Shared files can appear in two sibling totals
   while their common parent counts them once. Adding sibling sizes is unsafe.
 * A static C++ client can answer single-directory -s queries directly from
@@ -222,7 +224,7 @@ Use local filesystems supporting inotify, POSIX locks and SQLite WAL.
 * `degraded` means a watch, permission or metadata operation failed. Inspect
   reason, errors, skipped, watches and the journal. Check
   /proc/sys/fs/inotify/max_user_watches against directory count and other
-  consumers under this UID. One watch is needed per accessible directory.
+  consumers under this UID. Inotify needs one watch per accessible directory.
   Restore coverage and reload the service. Scan returns 2 on partial coverage.
 * `repairing`, `scanning`, `snapshot`, `stopped` and `stale` are distinct
   from live coverage. An existing generation is readable with a warning on

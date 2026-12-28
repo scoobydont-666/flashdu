@@ -49,10 +49,10 @@ for fs in ext4 xfs overlay; do
 done
 
 if [[ $target == test ]]; then
-    # Only this fixture uses the extra privileges needed for a filesystem
+    # Only these two fixtures use the extra privileges needed for a filesystem
     # mark. The watched root and the database live on a disposable volume.
     sudo env TMPDIR="$base/ext4/tests" FLASHDU_REQUIRE_FS_MARK=1 \
-        python3 tests/kernel.py KernelTest.test_filesystem_watch
+        python3 tests/kernel.py KernelTest.test_filesystem_watch KernelTest.test_requested_mode
     # GNU du -x implementations vary when non-directories have another dev.
     # This tree has no nested mounts, so compare with GNU du without -x.
     root="$base/split"
