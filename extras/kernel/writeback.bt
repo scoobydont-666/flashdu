@@ -1,0 +1,13 @@
+// System-wide event counts only. No process, path, syscall or payload fields.
+tracepoint:writeback:writeback_dirty_inode { @dirty_inode_events = count(); }
+tracepoint:writeback:writeback_start       { @writeback_starts = count(); }
+tracepoint:writeback:writeback_written     { @writeback_written_events = count(); }
+
+interval:s:1 {
+    print(@dirty_inode_events);
+    print(@writeback_starts);
+    print(@writeback_written_events);
+    clear(@dirty_inode_events);
+    clear(@writeback_starts);
+    clear(@writeback_written_events);
+}

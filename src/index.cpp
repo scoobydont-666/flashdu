@@ -1,4 +1,6 @@
 #include "common.hpp"
+#include "timeline.hpp"
+#include "kernel.hpp"
 #include "live.hpp"
 #include <climits>
 #include <algorithm>
@@ -97,6 +99,7 @@ class Index {
     const bool live;
     Stmt insert, update, fetch, erase, peers, refresh, children, clear, relink;
     Fd root, notify;
+    FanJournal fan;
     LiveStore cache;
     Stat base{}, db_dir{};
     string db_name;
@@ -201,7 +204,7 @@ private:
     void reconcile(ID parent, int fd, const string& name);
     void process();
     void publish(const string& state, const string& reason);
-    void flush();
+    void flush(bool rebuilt=false);
     void rebuild(const string& reason);
     void loop();
     void check_root();
@@ -407,6 +410,7 @@ void Index::walk(int fd, ID parent, const string& name) {
 }
 
 void Index::drain() {
+    if (!fan.drain(db,recheck)) throw Retry{"fanotify stream lost"};
     alignas(inotify_event) char buf[65536];
     // Limit each drain pass so a sustained producer cannot starve commits.
     for (int pass=0;pass<32 && !stopping;++pass) {
@@ -561,6 +565,7 @@ void Index::check_root() {
 }
 
 void Index::publish(const string& state, const string& reason) {
+    fan.publish(db);
     db.put("state",state);
     db.put("reason",reason);
     db.put("pid",to_string(state!="snapshot" && state!="stopped" ? getpid() : 0));
@@ -572,7 +577,7 @@ void Index::publish(const string& state, const string& reason) {
     db.put("watches",to_string(state=="stopped" ? 0 : watches.size()));
     last_pulse=Clock::now();
 }
-void Index::flush() {
+void Index::flush(bool rebuilt) {
     for (ID id:dirty) {
         auto& d=dirs.at(id);
         auto u=d.total;
@@ -583,6 +588,7 @@ void Index::flush() {
     db.put("last_scan_ms",to_string(scan_ms));
     db.put("generation",to_string(++generation));
     publish(live ? (errors ? "degraded" : "ready") : "snapshot",problem);
+    timeline_record(db,rebuilt);
     cache.pause();
     db.exec("COMMIT");
     if (live && !errors) cache.sync(opt,dirs,dirty,generation);
@@ -606,15 +612,23 @@ void Index::rebuild(const string& reason) {
         throw Retry{"waiting for root to reappear"};
     if (root.fd<0 || fstat(root.fd,&base)) system_error("open root");
     if (live) {
+        fan.start(root.fd,opt.fanotify);
         notify.reset();
         notify.reset(inotify_init1(IN_NONBLOCK|IN_CLOEXEC));
         if (notify.fd<0) system_error("inotify_init1");
     }
-    db.exec("BEGIN IMMEDIATE; DELETE FROM nodes");
+    db.exec("BEGIN IMMEDIATE");
+    timeline_before_rebuild(db);
+    search_begin(db);
+    db.exec("DELETE FROM nodes");
     int fd=dup(root.fd);
     if (fd<0) system_error("dup");
     walk(fd,0,"");
     if (!dirs.count(1)) throw Retry{"root scan failed"};
+    search_finish(db,next_id,[&]{
+        if (stopping) throw Interrupted{};
+        if (live) drain();
+    });
     rebuilding=false;
     if (live) {
         drain();
@@ -624,7 +638,7 @@ void Index::rebuild(const string& reason) {
     check_root();
     last_scan=Clock::now();
     scan_ms=std::chrono::duration_cast<std::chrono::milliseconds>(last_scan-start).count();
-    flush();
+    flush(true);
     // Bound the steady-state WAL after a full traversal. A slow external
     // reader can keep old pages alive; normal incremental commits still work.
     db.exec("PRAGMA wal_checkpoint(PASSIVE)");
@@ -635,7 +649,7 @@ void Index::loop() {
     while (!stopping && !reload_index) {
         auto now=Clock::now();
         if (opt.rescan_sec && now-last_scan>=std::chrono::seconds(opt.rescan_sec)) return;
-        bool queued=!pending.empty() || !ignored.empty();
+        bool queued=!pending.empty() || !ignored.empty() || !recheck.empty();
         if (queued && deadline==Clock::time_point{}) deadline=now+std::chrono::milliseconds(opt.batch_ms);
         if (queued && now>=deadline) {
             check_root();
@@ -648,18 +662,19 @@ void Index::loop() {
         if (now-last_pulse>=5s) {
             check_root();
             db.put("heartbeat",to_string(now_ms()/1000));
+            timeline_pulse(db);
             if (!errors) { cache.pause(); cache.sync(opt,dirs,dirty,generation); }
             last_pulse=Clock::now();
         }
         int timeout=500;
         if (queued) timeout=std::clamp<int64_t>(
             std::chrono::duration_cast<std::chrono::milliseconds>(deadline-now).count()+1,1,500);
-        pollfd pfd{notify.fd,POLLIN,0};
-        int r=poll(&pfd,1,timeout);
+        pollfd fds[]={{notify.fd,POLLIN,0},{fan.fd(),POLLIN,0}};
+        int r=poll(fds,2,timeout);
         if (r<0 && errno!=EINTR) system_error("poll");
         if (r>0) {
-            if (pfd.revents&(POLLERR|POLLHUP|POLLNVAL)) throw Retry{"watch stream lost"};
-            if (pfd.revents&POLLIN) drain();
+            if (fds[0].revents&(POLLERR|POLLHUP|POLLNVAL)) throw Retry{"watch stream lost"};
+            if ((fds[0].revents&POLLIN) || fds[1].revents) drain();
         }
     }
 }
@@ -689,6 +704,7 @@ int Index::run() {
     }
     cache.reset();
     db.exec("BEGIN IMMEDIATE");
+    fan.start(-1,false);
     publish("stopped",problem);
     db.exec("COMMIT");
     return live ? 0 : 130;

@@ -1,4 +1,4 @@
-.TH FLASHDU 1 "December 2026" "Flashdu 1.0.0"
+.TH FLASHDU 1 "December 2026" "Flashdu 1.1.0"
 .SH NAME
 flashdu \- read indexed disk usage and follow Linux filesystem changes
 .SH SYNOPSIS
@@ -65,6 +65,46 @@ List the largest N immediate children, including files.
 .TP
 .B --json
 Show both allocated and apparent bytes, item counts and types in JSON.
+.TP
+.B --require-live
+Reject a local index without a ready watcher.
+.TP
+.B --fanotify
+For watch, request mount write hints in addition to inotify. Check status for activation.
+.SH ANALYSIS
+.TP
+.B history [PATH] [--since 24h]
+Show recorded directory changes. Durations accept s, m, h and d suffixes.
+.TP
+.B growth [PATH] [--since 24h] [--top N]
+Compare immediate child directories at the ends of a window.
+.TP
+.B forecast [PATH] [--since 7d]
+Estimate volume exhaustion from available blocks. Insufficient observations give no estimate.
+.TP
+.B duplicates [PATH ...] [--min-bytes N]
+Read same-length candidates to group distinct regular files by SHA-256.
+.TP
+.B reclaim [PATH ...]
+Estimate allocation with no remaining hard links outside the selection. No files are deleted.
+.TP
+.B search WORDS [--scope PATH] [--vectors FILE]
+Rank matching indexed names using terms, concepts and optional local word vectors.
+.TP
+.B metrics [PATH ...]
+Emit Prometheus text. Explicit directories add their paths as labels.
+.TP
+.B report [--node ID]
+Emit one JSON report without filesystem paths.
+.TP
+.B fleet [FILE ...] [--host ALIAS] [--max-age SECONDS]
+Combine reports from files and trusted SSH aliases. Partial results return 2.
+.TP
+.B hive --repo ID --commit SHA FILE
+Convert an observation committed to the current Git repository into a graph delta.
+.TP
+.B kernel [PATH]
+Probe support for Linux notification and eBPF map operations.
 .SH FILES
 The database defaults to $XDG_CACHE_HOME/flashdu/index.db or
 $HOME/.cache/flashdu/index.db. Override it with FLASHDU_DB or --db.

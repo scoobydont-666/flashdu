@@ -1,0 +1,11 @@
+[Unit]
+Description=Publish Flashdu metrics every 15 seconds
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=15s
+AccuracySec=1s
+Unit=flashdu-textfile.service
+
+[Install]
+WantedBy=timers.target

@@ -249,6 +249,18 @@ void list(DB& db, const Options& opt, Output& out, const Node& base, string path
 }
 } // namespace
 
+std::string json_path_value(const std::string& path) {
+    std::string out;
+    json_path(out,path,"path");
+    return out;
+}
+std::string json_string(const std::string& value) {
+    std::string out;
+    quoted(out,value);
+    return out;
+}
+std::string state_of(DB& db) { return Snapshot(db).state; }
+
 int query(DB& db, const Options& opt) {
     Snapshot snap(db);
     if (!snap.root.id || snap.path.empty() || snap.number("generation") <= 0)
@@ -289,7 +301,9 @@ int status(DB& db, const Options& opt) {
         out += ",\"age_ms\":" + std::to_string(s.age);
         out += ",\"heartbeat_age_s\":" + std::to_string(s.heartbeat_age);
         for (const char* key : {"pid", "heartbeat", "updated", "watches", "errors", "overflows",
-                                "generation", "last_scan_ms", "events", "skipped"}) {
+                                "generation", "last_scan_ms", "events", "skipped",
+                                "fanotify_active", "fanotify_errno", "fanotify_events", "fanotify_hits",
+                                "fanotify_overflows", "search_index"}) {
             out += ",\"";
             out += key;
             out += "\":" + std::to_string(s.number(key));
@@ -303,7 +317,7 @@ int status(DB& db, const Options& opt) {
         out += "Last update " + (s.age < 0 ? "unknown" : std::to_string(s.age) + " ms ago");
         out += ", heartbeat " + (s.heartbeat_age < 0 ? "unknown" : std::to_string(s.heartbeat_age) + " s ago");
         out += ", scan " + std::to_string(s.number("last_scan_ms")) + " ms\n";
-        for (const char* key : {"generation", "pid", "watches", "events", "overflows", "errors", "skipped"}) {
+        for (const char* key : {"generation", "pid", "watches", "events", "overflows", "errors", "skipped", "fanotify_active", "fanotify_errno"}) {
             out += key;
             out += " " + std::to_string(s.number(key)) + "  ";
         }

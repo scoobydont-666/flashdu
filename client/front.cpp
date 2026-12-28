@@ -60,7 +60,11 @@ bool fast(int argc, char** argv) {
             }
         } else {
             if (path || !*arg || !std::strcmp(arg,"watch") || !std::strcmp(arg,"scan") ||
-                !std::strcmp(arg,"status") || !std::strcmp(arg,"query")) return false;
+                !std::strcmp(arg,"status") || !std::strcmp(arg,"query") ||
+                !std::strcmp(arg,"search") || !std::strcmp(arg,"history") || !std::strcmp(arg,"growth") ||
+                !std::strcmp(arg,"forecast") || !std::strcmp(arg,"duplicates") || !std::strcmp(arg,"reclaim") ||
+                !std::strcmp(arg,"metrics") || !std::strcmp(arg,"report") || !std::strcmp(arg,"fleet") ||
+                !std::strcmp(arg,"hive") || !std::strcmp(arg,"kernel")) return false;
             path=arg;
         }
     }

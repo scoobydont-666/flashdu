@@ -1,0 +1,116 @@
+#!/usr/bin/python3
+"""Atomically publish one Flashdu index for the node_exporter textfile collector."""
+import argparse
+import fcntl
+import os
+from pathlib import Path
+import re
+import secrets
+import stat
+import subprocess
+import sys
+
+OUTPUT = "flashdu.prom"
+
+
+def absolute(text):
+    path = Path(text)
+    if not path.is_absolute() or ".." in path.parts:
+        raise argparse.ArgumentTypeError("use an absolute path without ..")
+    return path
+
+
+def destination(path):
+    flags = os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
+    fd = os.open("/", flags)
+    try:
+        for component in path.parts[1:]:
+            child = os.open(component, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        st = os.fstat(fd)
+        if st.st_uid != os.geteuid() or st.st_mode & 0o027:
+            raise ValueError("use a dedicated exporter-owned directory with mode 0750 or 0700")
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def publish(args, directory):
+    db = args.db.lstat()
+    if (not stat.S_ISREG(db.st_mode) or db.st_nlink != 1 or
+            db.st_uid != os.geteuid() or db.st_mode & 0o077):
+        raise ValueError("use an owned, private regular database with no hard links")
+    try:
+        target = os.stat(OUTPUT, dir_fd=directory, follow_symlinks=False)
+    except FileNotFoundError:
+        pass
+    else:
+        if (not stat.S_ISREG(target.st_mode) or target.st_nlink != 1 or
+                target.st_uid != os.geteuid() or target.st_mode & 0o027):
+            raise ValueError("refusing to replace an unsafe collector file")
+
+    # No .prom suffix until a complete snapshot is readable. The temporary and
+    # final names use the same open directory, even if its pathname moves.
+    tmp = ".flashdu-" + secrets.token_hex(12)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+    fd = os.open(tmp, flags, mode=0o600, dir_fd=directory)
+    try:
+        # Export a stopped or degraded watcher too, so readiness can fall to 0.
+        result = subprocess.run(
+            [args.binary, "--db", args.db, "metrics", "--since", args.since, "--", *args.path],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=20)
+        if result.returncode:
+            raise ValueError(f"flashdu metrics exited {result.returncode}")
+        data = result.stdout
+        if (not data.endswith(b"\n") or
+                not re.search(rb"^flashdu_ready [01]$", data, re.M) or
+                not re.search(rb"^flashdu_export_timestamp_seconds [0-9]+$", data, re.M)):
+            raise ValueError("missing readiness or export timestamp")
+        if os.fstat(fd).st_gid != os.fstat(directory).st_gid:
+            raise ValueError("run with the collector group or set the directory setgid bit")
+        with os.fdopen(fd, "wb", closefd=False) as output:
+            output.write(data)
+            output.flush()
+        os.fchmod(fd, 0o640)
+        os.fsync(fd)
+        os.replace(tmp, OUTPUT, src_dir_fd=directory, dst_dir_fd=directory)
+        os.fsync(directory)
+    finally:
+        os.close(fd)
+        try:
+            os.unlink(tmp, dir_fd=directory)
+        except FileNotFoundError:
+            pass
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--db", type=absolute, required=True)
+    parser.add_argument("--directory", type=absolute, required=True)
+    parser.add_argument("--binary", type=absolute, default=Path("/usr/bin/flashdu"))
+    parser.add_argument("--since", default="24h", help="forecast window")
+    parser.add_argument("--path", type=absolute, action="append", default=[],
+                        help="include a directory name and allocation in metrics, repeat as needed")
+    args = parser.parse_args()
+    os.umask(0o077)
+    try:
+        fd = destination(args.directory)
+        try:
+            publish(args, fd)
+        finally:
+            os.close(fd)
+    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+        # Avoid copying CLI arguments (possibly sensitive directory names) to logs.
+        error = (exc.strerror if isinstance(exc, OSError) else
+                 "metrics command timed out" if isinstance(exc, subprocess.TimeoutExpired)
+                 else str(exc))
+        print("flashdu-textfile:", error, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

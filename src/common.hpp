@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 #include <stdexcept>
@@ -12,7 +13,11 @@ struct Options {
     std::vector<std::string> paths; // query args, empty means "."
     bool json = false, human = false, apparent = false, all = false, zero = false;
     int depth = -1, top = 0, batch_ms = 100, rescan_sec = 3600;
-    int64_t block = 1024;
+    int64_t block = 1024, min_bytes=1, since_ms=0;
+    bool fanotify=false, require_live=false;
+    std::string node, repo, commit, vectors, scope;
+    std::vector<std::string> hosts;
+    int max_age=120;
 };
 
 class DB {
@@ -51,3 +56,13 @@ int64_t now_ms();
 int query(DB& db, const Options& opt);
 int status(DB& db, const Options& opt);
 int index_fs(DB& db, const Options& opt);
+
+std::string json_path_value(const std::string& path);
+std::string json_string(const std::string& value);
+std::string state_of(DB& db);
+int storage(DB&,const Options&);
+int search(DB&,const Options&);
+void search_begin(DB&);
+void search_finish(DB&, int64_t, const std::function<void()>&);
+int observe(DB&,const Options&);
+int fleet(const Options&);

@@ -1,0 +1,126 @@
+# Add the target label flashdu_enabled="true" only on opted-in node_exporters.
+# Alert expressions read original samples so vmalert does not depend on a
+# preceding remote-write being visible during the same evaluation.
+groups:
+  - name: flashdu
+    interval: 30s
+    rules:
+      - record: flashdu:export_age_seconds
+        expr: time() - flashdu_export_timestamp_seconds
+      - record: flashdu:heartbeat_age_at_export_seconds
+        expr: flashdu_export_timestamp_seconds - flashdu_heartbeat_timestamp_seconds
+      - record: flashdu:space_available_ratio
+        expr: flashdu_available_bytes / (flashdu_capacity_bytes > 0)
+      - record: flashdu:events_per_second:rate5m
+        expr: rate(flashdu_events_total[5m])
+      - record: flashdu:live
+        expr: |
+          (up{flashdu_enabled="true"} * flashdu_ready
+           * (abs(time() - flashdu_export_timestamp_seconds) <= bool 90)
+           * (abs(flashdu_export_timestamp_seconds - flashdu_heartbeat_timestamp_seconds) <= bool 30))
+          or (up{flashdu_enabled="true"} * 0)
+
+      - alert: FlashduScrapeDown
+        expr: up{flashdu_enabled="true"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: 'Cannot scrape {{ $labels.instance }}'
+          description: 'Check target discovery, network reachability and node_exporter before investigating Flashdu.'
+
+      - alert: FlashduExportMissing
+        expr: (up{flashdu_enabled="true"} == 1) unless flashdu_export_timestamp_seconds
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Flashdu metrics missing on {{ $labels.instance }}'
+          description: 'The scrape succeeded. Check the textfile directory, file permissions, collector parse errors and timer.'
+
+      - alert: FlashduExportStale
+        expr: |
+          (abs(time() - flashdu_export_timestamp_seconds) > 90)
+          and (up{flashdu_enabled="true"} == 1)
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Flashdu export timestamp is out of date on {{ $labels.instance }}'
+          description: 'Check the timer, service logs, configured paths and host clock. The collector may still be serving an old file.'
+
+      - alert: FlashduWriterStale
+        expr: |
+          (abs(flashdu_export_timestamp_seconds - flashdu_heartbeat_timestamp_seconds) > 30)
+          and (abs(time() - flashdu_export_timestamp_seconds) <= 90)
+          and (up{flashdu_enabled="true"} == 1)
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Flashdu writer heartbeat is stale on {{ $labels.instance }}'
+          description: 'Export is working. Inspect watcher liveness and whether a long scan or recovery is running.'
+
+      - alert: FlashduIndexNotReady
+        expr: |
+          (flashdu_ready == 0)
+          and (flashdu_coverage_errors == 0)
+          and (abs(flashdu_export_timestamp_seconds - flashdu_heartbeat_timestamp_seconds) <= 30)
+          and (abs(time() - flashdu_export_timestamp_seconds) <= 90)
+          and (up{flashdu_enabled="true"} == 1)
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Flashdu index is unavailable on {{ $labels.instance }}'
+          description: 'The heartbeat is current. Check flashdu status for scanning, repair or an offline snapshot.'
+
+      - alert: FlashduCoverageErrors
+        expr: |
+          (flashdu_coverage_errors > 0)
+          and (abs(time() - flashdu_export_timestamp_seconds) <= 90)
+          and (up{flashdu_enabled="true"} == 1)
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Incomplete Flashdu coverage on {{ $labels.instance }}'
+          description: 'Inspect the watcher journal, access to indexed paths and the inotify watch budget.'
+
+      - alert: FlashduQueueOverflow
+        expr: |
+          (increase(flashdu_overflows_total[10m]) > 0)
+          and (abs(time() - flashdu_export_timestamp_seconds) <= 90)
+          and (up{flashdu_enabled="true"} == 1)
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Flashdu lost inotify events on {{ $labels.instance }}'
+          description: 'Verify reconciliation completes and check event volume against kernel queue capacity.'
+
+      - alert: FlashduLowSpace
+        expr: |
+          (flashdu_available_bytes / (flashdu_capacity_bytes > 0) < 0.05)
+          and (abs(time() - flashdu_space_timestamp_seconds) <= 180)
+          and (abs(time() - flashdu_export_timestamp_seconds) <= 90)
+          and (up{flashdu_enabled="true"} == 1)
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: 'Less than 5% of the filesystem is available on {{ $labels.instance }}'
+          description: 'Check free blocks and identify growing directories. Other trees may use this filesystem.'
+
+      - alert: FlashduFullWithinDay
+        expr: |
+          (flashdu_time_to_full_seconds - (time() - flashdu_space_timestamp_seconds) < 86400)
+          and (flashdu_ready == 1)
+          and (abs(time() - flashdu_space_timestamp_seconds) <= 180)
+          and (abs(time() - flashdu_export_timestamp_seconds) <= 90)
+          and (up{flashdu_enabled="true"} == 1)
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Projected filesystem exhaustion within one day on {{ $labels.instance }}'
+          description: 'Compare the indexed root growth with overall consumption and verify the trend before taking action.'
