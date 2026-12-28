@@ -1,0 +1,6 @@
+/flashdu
+/flashdu-core
+/build/
+/*.deb
+__pycache__/
+*.pyc

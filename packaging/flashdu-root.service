@@ -1,0 +1,20 @@
+[Unit]
+Description=Flashdu root filesystem usage index
+Documentation=man:flashdu(1)
+After=local-fs.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/flashdu --db /var/lib/flashdu/root.db watch /
+ExecReload=/bin/kill -HUP $MAINPID
+StateDirectory=flashdu
+StateDirectoryMode=0700
+Restart=on-failure
+RestartSec=5
+Nice=5
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE
+
+[Install]
+WantedBy=multi-user.target

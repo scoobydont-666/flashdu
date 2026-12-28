@@ -1,0 +1,16 @@
+[Unit]
+Description=Flashdu home directory usage index
+Documentation=man:flashdu(1)
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/flashdu watch %h
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=3
+Nice=5
+UMask=0077
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

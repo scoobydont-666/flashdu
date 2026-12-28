@@ -1,0 +1,82 @@
+.TH FLASHDU 1 "December 2026" "Flashdu 1.0.0"
+.SH NAME
+flashdu \- read indexed disk usage and follow Linux filesystem changes
+.SH SYNOPSIS
+.B flashdu
+.RI "[--db " file "] watch " root
+.RI "[--batch-ms " n "] [--rescan-sec " seconds "]"
+.br
+.B flashdu
+.RI "[--db " file "] scan " root
+.br
+.B flashdu
+.RI "[--db " file "] status [--json]"
+.br
+.B flashdu
+.RI "[--db " file "] [query] [-ashbkmx0] [-B " bytes "] [-d " depth "] [--top " n "] [--apparent-size] [--json] [" path " ...]"
+.SH DESCRIPTION
+.B watch
+stays in the foreground. It indexes one filesystem, then batches inotify events
+every 100 milliseconds while changes are pending. It checks the tree again
+every 3600 seconds by default. Set --rescan-sec 0 to disable timed scans.
+SIGHUP requests a rebuild. SIGINT and SIGTERM stop the service.
+.B scan
+produces an offline snapshot. Use a different DB per root.
+.PP
+Queries print absolute paths, using the current directory when no path is given.
+Directory summaries count each inode once within that subtree. Queries do not
+traverse symlinks. Use the canonical path to the root. Each listed subdirectory
+has an independent total. Hard links across subdirectories can make the sum of
+the individual lines larger than the parent.
+.SH OPTIONS
+.TP
+.B -s, --summarize
+Print only the total for each argument.
+.TP
+.B -d, --max-depth N
+Show descendants through depth N. Zero is equivalent to -s.
+.TP
+.B -a, --all
+Show files and symlinks in addition to directories.
+.TP
+.B -h, --human-readable
+Use base-1024 size suffixes.
+.TP
+.B -b, --bytes
+Count apparent bytes of regular files and symlinks. Ignore directory lengths.
+.TP
+.B --apparent-size
+Show logical size in the selected units.
+.TP
+.B -B, --block-size N
+Round up to units of N bytes. Default is 1024. Use -B1 for allocated bytes.
+.TP
+.B -k, -m
+Select KiB or MiB.
+.TP
+.B -x, --one-file-system
+Always enabled. Skip descendants with a different device ID.
+.TP
+.B -0, --null
+Use raw paths and NUL terminators.
+.TP
+.B --top N
+List the largest N immediate children, including files.
+.TP
+.B --json
+Show both allocated and apparent bytes, item counts and types in JSON.
+.SH FILES
+The database defaults to $XDG_CACHE_HOME/flashdu/index.db or
+$HOME/.cache/flashdu/index.db. Override it with FLASHDU_DB or --db.
+Keep the database and its sidecars in a private local directory.
+.SH EXIT STATUS
+Zero indicates success. Cached snapshots can be read offline with a warning.
+Use status --json to check for state ready before relying on live coverage.
+Errors return a nonzero status. A scan with coverage errors returns 2.
+.SH LIMITS
+Filesystem changes made outside the watched tree through other links, certain
+memory-mapped writes, or changes on other machines may require reconciliation.
+Large imports and rebuilds can take longer than a normal event batch.
+.SH SEE ALSO
+.BR du (1),
+.BR inotify (7)
