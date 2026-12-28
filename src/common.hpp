@@ -10,7 +10,7 @@ struct sqlite3_stmt;
 struct Options {
     std::string command = "query", db, root;
     std::vector<std::string> paths; // query args, empty means "."
-    bool json = false, human = false, apparent = false, all = false, zero = false;
+    bool json = false, human = false, apparent = false, all = false, zero = false, quiet = false;
     int depth = -1, top = 0, batch_ms = 100, rescan_sec = 3600;
     int64_t block = 1024;
 };

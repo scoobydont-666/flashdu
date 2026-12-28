@@ -95,6 +95,7 @@ struct Snapshot {
     std::unordered_map<string,string> meta;
     Node root;
     string path, state, reason;
+    std::vector<string> skipped_paths;
     int64_t age, heartbeat_age;
 
     int64_t number(const string& key) const {
@@ -112,6 +113,14 @@ struct Snapshot {
         path = meta["root"];
         state = meta["state"];
         reason = meta["reason"];
+        const auto& sp = meta["skipped_paths"];
+        for (size_t pos = 0; pos < sp.size(); ) {
+            auto nl = sp.find('\n', pos);
+            auto part = sp.substr(pos, nl == string::npos ? string::npos : nl - pos);
+            if (!part.empty()) skipped_paths.push_back(std::move(part));
+            if (nl == string::npos) break;
+            pos = nl + 1;
+        }
         if (state.empty()) state = "empty";
         auto now = now_ms();
         auto updated = number("updated"), heartbeat = number("heartbeat");
@@ -253,7 +262,7 @@ int query(DB& db, const Options& opt) {
     Snapshot snap(db);
     if (!snap.root.id || snap.path.empty() || snap.number("generation") <= 0)
         throw std::runtime_error("no completed index yet; run scan or wait for watch to finish indexing");
-    if (snap.state != "ready")
+    if (!opt.quiet && snap.state != "ready")
         std::fprintf(stderr, "flashdu: serving cached totals (state %s%s%s)\n",
                      display(snap.state).c_str(), snap.reason.empty() ? "" : ", ",
                      display(snap.reason).c_str());
@@ -262,10 +271,29 @@ int query(DB& db, const Options& opt) {
     auto visit = [&](const string& arg) {
         string path = absolute_path(arg);
         Node node = lookup(db, snap, path);
+        if (!node.id) {
+            std::error_code ec;
+            auto canon = std::filesystem::weakly_canonical(arg, ec).native();
+            if (!ec && !canon.empty() && canon != path) {
+                Node cnode = lookup(db, snap, canon);
+                if (cnode.id) { node = cnode; path = std::move(canon); }
+            }
+        }
         if (node.id) list(db, opt, out, node, path);
         else {
-            std::fprintf(stderr, "flashdu: path not indexed: %s (root %s)\n",
-                         display(path).c_str(), display(snap.path).c_str());
+            string matched_skip;
+            for (const auto& mp : snap.skipped_paths) {
+                if (path == mp || (path.size() > mp.size() && path.compare(0, mp.size(), mp) == 0 && path[mp.size()] == '/')) {
+                    matched_skip = mp;
+                    break;
+                }
+            }
+            if (!matched_skip.empty())
+                std::fprintf(stderr, "flashdu: path is on another filesystem (skipped mountpoint %s, root %s)\n",
+                             display(matched_skip).c_str(), display(snap.path).c_str());
+            else
+                std::fprintf(stderr, "flashdu: path not indexed: %s (root %s)\n",
+                             display(path).c_str(), display(snap.path).c_str());
             result = 1;
         }
     };
@@ -294,7 +322,12 @@ int status(DB& db, const Options& opt) {
             out += key;
             out += "\":" + std::to_string(s.number(key));
         }
-        out += "}\n";
+        out += ",\"skipped_paths\":[";
+        for (size_t i = 0; i < s.skipped_paths.size(); ++i) {
+            if (i) out += ',';
+            quoted(out, s.skipped_paths[i]);
+        }
+        out += "]}\n";
     } else {
         out = display(s.state) + "  " + display(s.path) + "\n";
         if (!s.reason.empty()) out += display(s.reason) + "\n";

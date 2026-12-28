@@ -29,6 +29,7 @@ bool fast(int argc, char** argv) {
         if (opts && !std::strcmp(arg,"--bytes")) { apparent=true; block=1; human=false; continue; }
         if (opts && !std::strcmp(arg,"--human-readable")) { human=true; continue; }
         if (opts && !std::strcmp(arg,"--one-file-system")) continue;
+        if (opts && !std::strcmp(arg,"--quiet")) continue;
         if (opts && !std::strcmp(arg,"--null")) { raw=true; continue; }
         if (opts && arg[0]=='-' && arg[1]) {
             for (++arg;*arg;++arg) {
@@ -39,7 +40,7 @@ bool fast(int argc, char** argv) {
                 case 'k': block=1024; human=false; break;
                 case 'm': block=1024*1024; human=false; break;
                 case '0': raw=true; break;
-                case 'x': case 'a': break;
+                case 'x': case 'a': case 'q': break;
                 case 'B': {
                     const char* value=arg+1;
                     if (!*value && i+1<argc) value=argv[++i];
