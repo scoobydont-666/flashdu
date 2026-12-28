@@ -30,6 +30,7 @@ constexpr const char* help = R"(flashdu 1.0.0   Fast indexed disk usage for Linu
   -k, -m                   use KiB or MiB
   -x, --one-file-system    always on, symlinks never followed within a root
   -0, --null               terminate raw paths with NUL
+  -q, --quiet              suppress advisory cached/snapshot notices on stderr
       --top N              largest N immediate children, including files
       --json               byte counts and distinct item counts as JSON
       --db FILE            default $FLASHDU_DB or $XDG_CACHE_HOME/flashdu/index.db
@@ -64,11 +65,12 @@ Options parse(int argc, char** argv) {
         {"summarize",0,nullptr,'s'}, {"max-depth",1,nullptr,'d'},
         {"human-readable",0,nullptr,'h'}, {"all",0,nullptr,'a'},
         {"bytes",0,nullptr,'b'}, {"block-size",1,nullptr,'B'},
-        {"one-file-system",0,nullptr,'x'}, {"null",0,nullptr,'0'}, {}
+        {"one-file-system",0,nullptr,'x'}, {"null",0,nullptr,'0'},
+        {"quiet",0,nullptr,'q'}, {}
     };
     // Return non-options in order, including under POSIXLY_CORRECT.
     int c;
-    while ((c=getopt_long(argc,argv,"-sd:ahbB:kmx0",longs,nullptr)) != -1) {
+    while ((c=getopt_long(argc,argv,"-sd:ahbB:kmx0q",longs,nullptr)) != -1) {
         switch (c) {
         case 1: o.paths.emplace_back(optarg); break;
         case OPT_DB: o.db = optarg; break;
@@ -88,6 +90,7 @@ Options parse(int argc, char** argv) {
         case 'k': o.block = 1024; o.human = false; break;
         case 'm': o.block = 1024*1024; o.human = false; break;
         case '0': o.zero = true; break;
+        case 'q': o.quiet = true; break;
         case 'x': break;
         default: throw std::runtime_error("see flashdu --help");
         }

@@ -18,8 +18,7 @@ for key in ("DU_BLOCK_SIZE", "BLOCK_SIZE", "BLOCKSIZE", "POSIXLY_CORRECT"):
 
 def du(path, apparent):
     units = ["-b"] if apparent else ["-B1"]
-    return int(subprocess.check_output(["du", "-sx", *units, "--", path],
-                                      env=ENV, timeout=10).split(b"\t", 1)[0])
+    return int(subprocess.check_output(["du", "-sx", *units, "--", path], env=ENV, timeout=10).split(b"\t", 1)[0])
 
 
 def directory_bytes(path):
@@ -48,10 +47,12 @@ class FlashduTest(unittest.TestCase):
         return [str(BINARY), "--db", str(self.db), *map(str, args)]
 
     def run_cli(self, *args, ok=True):
-        result = subprocess.run(self.command(*args), env=ENV, capture_output=True,
-                                text=True, encoding="utf-8", timeout=5)
-        self.assertEqual(result.returncode == 0, ok,
-                         f"{args!r} exited {result.returncode}: {result.stderr} {result.stdout}")
+        result = subprocess.run(
+            self.command(*args), env=ENV, capture_output=True, text=True, encoding="utf-8", timeout=5
+        )
+        self.assertEqual(
+            result.returncode == 0, ok, f"{args!r} exited {result.returncode}: {result.stderr} {result.stdout}"
+        )
         if not ok:
             self.assertGreater(result.returncode, 0, f"{args!r} died by signal")
         return result.stdout
@@ -82,7 +83,10 @@ class FlashduTest(unittest.TestCase):
             # shorter than a scheduled rescan so change tests require events.
             self.daemon = subprocess.Popen(
                 self.command("watch", self.root, "--batch-ms", "50", "--rescan-sec", rescan),
-                stdout=log, stderr=log, env=ENV)
+                stdout=log,
+                stderr=log,
+                env=ENV,
+            )
         self.eventually(lambda: self.assertEqual(self.status(), "ready"))
 
     def stop(self):
@@ -137,8 +141,7 @@ class FlashduTest(unittest.TestCase):
             output = self.run_cli(*opts, self.root).rstrip("\n")
             self.assertEqual(output.split(maxsplit=1), [str(self.expected(self.root, apparent)), str(self.root)])
         shallow = self.run_cli("-d", "1", self.root)
-        self.assertEqual({line.split(maxsplit=1)[1] for line in shallow.splitlines()},
-                         {str(self.root), str(outer)})
+        self.assertEqual({line.split(maxsplit=1)[1] for line in shallow.splitlines()}, {str(self.root), str(outer)})
         self.assertIn(str(regular), self.run_cli("-ah", self.root))
         cached = self.summary(self.root)
         regular.unlink()
@@ -180,10 +183,11 @@ class FlashduTest(unittest.TestCase):
         top = json.loads(self.run_cli("--json", "-b", "--top", "3", self.root))
         self.assertEqual([row["path"] for row in top], list(map(str, (folder, first, second))))
         for path in (first, raw):
-            output = subprocess.check_output(self.command("-sb", "-0", path), env=ENV,
-                                             stderr=subprocess.PIPE, timeout=5)
+            output = subprocess.check_output(
+                self.command("-sb", "-0", path), env=ENV, stderr=subprocess.PIPE, timeout=5
+            )
             self.assertEqual(output, str(path.stat().st_size).encode() + b"\t" + os.fsencode(path) + b"\0")
-        row, = json.loads(self.run_cli("--json", "-s", raw))
+        (row,) = json.loads(self.run_cli("--json", "-s", raw))
         self.assertEqual(bytes.fromhex(row["path_hex"]), os.fsencode(raw))
 
     def test_hard_link_counts_are_per_subtree(self):
@@ -316,13 +320,72 @@ class FlashduTest(unittest.TestCase):
         def check():
             self.parity(payload, neighbor)
             stats = [path.lstat() for path in (self.root, payload, self.db.parent, neighbor)]
-            self.assertEqual(self.summary(self.root), (sum(s.st_blocks * 512 for s in stats),
-                                                       payload.stat().st_size + neighbor.stat().st_size))
+            self.assertEqual(
+                self.summary(self.root),
+                (sum(s.st_blocks * 512 for s in stats), payload.stat().st_size + neighbor.stat().st_size),
+            )
             self.run_cli("-s", self.db, ok=False)
 
         self.eventually(check)
         payload.write_bytes(b"updated" * 1000)
         self.eventually(check)
+
+    def test_scan_truncates_wal_and_quiet_flag(self):
+        data = self.root / "blob"
+        data.write_bytes(b"x" * 65536)
+        self.run_cli("scan", self.root)
+        wal = Path(str(self.db) + "-wal")
+        if wal.exists():
+            self.assertEqual(wal.stat().st_size, 0, "scan should truncate -wal on exit")
+        noisy = subprocess.run(
+            self.command("-s", self.root), env=ENV, capture_output=True, text=True, encoding="utf-8", timeout=5
+        )
+        self.assertEqual(noisy.returncode, 0)
+        self.assertIn("serving cached totals", noisy.stderr)
+        quiet = subprocess.run(
+            self.command("-q", "-s", self.root), env=ENV, capture_output=True, text=True, encoding="utf-8", timeout=5
+        )
+        self.assertEqual(quiet.returncode, 0)
+        self.assertEqual(quiet.stderr, "")
+        self.assertEqual(quiet.stdout, noisy.stdout)
+        # Quiet suppresses advisory notice, never actual lookup errors.
+        missing = subprocess.run(
+            self.command("--quiet", "-s", self.base / "nope"),
+            env=ENV,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=5,
+        )
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn("path not indexed", missing.stderr)
+
+    def test_permission_denied_includes_path_and_symlinked_root_query(self):
+        if os.geteuid() == 0:
+            self.skipTest("root bypasses chmod 000")
+        locked = self.root / "locked_dir"
+        locked.mkdir()
+        (locked / "secret").write_bytes(b"s" * 4096)
+        locked.chmod(0o000)
+        self.addCleanup(lambda: locked.chmod(0o700))
+        res = subprocess.run(
+            self.command("scan", self.root), env=ENV, capture_output=True, text=True, encoding="utf-8", timeout=5
+        )
+        self.assertEqual(res.returncode, 2)
+        info = json.loads(self.run_cli("status", "--json"))
+        self.assertGreaterEqual(info["errors"], 1)
+        self.assertIn(str(locked), info["reason"])
+        self.assertIsInstance(info.get("skipped_paths"), list)
+        # Querying via a symlinked alias of the root must resolve consistently with scan's canonical root.
+        alias = self.base / "root-link"
+        alias.symlink_to(self.root, target_is_directory=True)
+        out = subprocess.run(
+            self.command("-q", "-s", "-B1", alias), env=ENV, capture_output=True, text=True, encoding="utf-8", timeout=5
+        )
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(
+            out.stdout.split(maxsplit=1)[0], self.run_cli("-q", "-s", "-B1", self.root).split(maxsplit=1)[0]
+        )
 
 
 if __name__ == "__main__":

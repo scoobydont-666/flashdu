@@ -43,6 +43,7 @@ inline bool lookup(const char* database, const char* path, size_t length, Reply&
     int n=std::snprintf(filename,sizeof filename,"%s-live",database);
     if (n<=0 || n>=PATH_MAX) return false;
     int fd=open(filename,O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK);
+    struct Guard { int f; explicit Guard(int d) : f(d) {} ~Guard() { if (f>=0) close(f); } } fd_guard(fd);
     if (fd<0 || !private_file(fd,st)) return false;
     // Hold a shared read lock across the complete lookup. If the writer
     // cannot get its exclusive lock, it retires this cache instead of waiting.

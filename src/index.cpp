@@ -112,6 +112,8 @@ class Index {
     ID generation=0, scan_ms=0;
     bool rebuilding=false, exhausted=false;
     string problem;
+    vector<string> skipped_paths;
+    std::unordered_set<string> skipped_set;
     Clock::time_point last_scan, last_pulse;
 public:
     Index(DB& database, const Options& options)
@@ -138,10 +140,37 @@ private:
         if (base.st_dev!=db_dir.st_dev || dirs.at(dir).ino!=db_dir.st_ino) return false;
         return name==db_name || name==db_name+"-wal" || name==db_name+"-shm" || name==db_name+"-journal" || name==db_name+"-live";
     }
-    void issue(const string& what, int err) {
+    string path_of(ID dir, const string& child = {}) const {
+        vector<string> parts;
+        for (ID id=dir; id && id!=1; ) {
+            auto it=dirs.find(id);
+            if (it==dirs.end()) break;
+            parts.push_back(it->second.name);
+            id=it->second.parent;
+        }
+        string out=opt.root;
+        for (auto it=parts.rbegin(); it!=parts.rend(); ++it) {
+            if (out.empty() || out.back()!='/') out+='/';
+            out+=*it;
+        }
+        if (!child.empty()) {
+            if (out.empty() || out.back()!='/') out+='/';
+            out+=child;
+        }
+        return out;
+    }
+    void record_skip(ID dir, const string& child = {}) {
+        ++skipped;
+        if (skipped_paths.size()>=64 || (!dir && child.empty())) return;
+        string p=path_of(dir,child);
+        if (!p.empty() && p.find('\n')==string::npos && skipped_set.insert(p).second)
+            skipped_paths.push_back(std::move(p));
+    }
+    void issue(const string& what, int err, const string& path = {}) {
         ++errors;
         if (problem.empty()) {
-            problem=what + ": " + std::strerror(err);
+            problem=path.empty() ? (what + ": " + std::strerror(err))
+                                 : (what + " " + path + ": " + std::strerror(err));
             std::fprintf(stderr,"flashdu: incomplete coverage: %s\n",problem.c_str());
         }
     }
@@ -350,8 +379,8 @@ void Index::listen(ID id, int fd) {
 void Index::walk(int fd, ID parent, const string& name) {
     Fd guard(fd);
     Stat st{};
-    if (fstat(fd,&st)) { issue("stat directory",errno); return; }
-    if (st.st_dev!=base.st_dev) { ++skipped; return; }
+    if (fstat(fd,&st)) { issue("stat directory",errno,parent ? path_of(parent,name) : opt.root); return; }
+    if (st.st_dev!=base.st_dev) { record_skip(parent,name); return; }
     if (by_ino.count(st.st_ino)) {
         // A previous edge may be awaiting its deletion event when a move-in
         // contains a subtree we already watch. Never silently skip that edge.
@@ -371,12 +400,12 @@ void Index::walk(int fd, ID parent, const string& name) {
     listen(id,fd);
     struct CloseDir { void operator()(DIR* dir) const { closedir(dir); } };
     std::unique_ptr<DIR,CloseDir> stream(fdopendir(fd));
-    if (!stream) { issue("open directory stream",errno); return; }
+    if (!stream) { issue("open directory stream",errno,path_of(id)); return; }
     guard.release();
     for (;;) {
         errno=0;
         auto* e=readdir(stream.get());
-        if (!e) { if (errno) issue("readdir",errno); break; }
+        if (!e) { if (errno) issue("readdir",errno,path_of(id)); break; }
         if (e->d_name[0]=='.' && (!e->d_name[1] || (e->d_name[1]=='.' && !e->d_name[2]))) continue;
         if (stopping) throw Interrupted{};
         if (live && (++entries%1024)==0) drain();
@@ -384,16 +413,16 @@ void Index::walk(int fd, ID parent, const string& name) {
         if (internal(id,child)) continue;
         Stat cs{};
         if (fstatat(fd,child.c_str(),&cs,AT_SYMLINK_NOFOLLOW)) {
-            if (errno!=ENOENT) issue("stat entry",errno);
+            if (errno!=ENOENT) issue("stat entry",errno,path_of(id,child));
             continue;
         }
-        if (cs.st_dev!=base.st_dev) { ++skipped; continue; }
+        if (cs.st_dev!=base.st_dev) { record_skip(id,child); continue; }
         if (!S_ISDIR(cs.st_mode)) { add_file(id,child,cs); continue; }
         int sub=openat(fd,child.c_str(),OPEN_DIR);
         if (sub<0) {
             int err=errno;
             if (err==ENOENT || err==ENOTDIR || err==ELOOP) continue;
-            issue("open subdirectory",err);
+            issue("open subdirectory",err,path_of(id,child));
             if (!by_ino.count(cs.st_ino)) {
                 ID subid=add(id,child,cs);
                 Usage own=measure(cs);
@@ -461,8 +490,8 @@ int Index::open_dir(ID id) {
 void Index::reconcile(ID parent, int fd, const string& name) {
     Stat st{};
     bool exists=fstatat(fd,name.c_str(),&st,AT_SYMLINK_NOFOLLOW)==0;
-    if (!exists && errno!=ENOENT) { issue("refresh entry",errno); return; }
-    if (exists && st.st_dev!=base.st_dev) { exists=false; ++skipped; }
+    if (!exists && errno!=ENOENT) { issue("refresh entry",errno,path_of(parent,name)); return; }
+    if (exists && st.st_dev!=base.st_dev) { exists=false; record_skip(parent,name); }
     auto old=get(parent,name);
     if (old.id && exists && old.ino==st.st_ino && old.type==kind(st)) {
         if (old.type==1) { sync_dir(old.id,st); return; }
@@ -494,7 +523,7 @@ void Index::reconcile(ID parent, int fd, const string& name) {
     }
     int sub=openat(fd,name.c_str(),OPEN_DIR);
     if (sub>=0) walk(sub,parent,name);
-    else if (errno!=ENOENT && errno!=ENOTDIR && errno!=ELOOP) issue("open new directory",errno);
+    else if (errno!=ENOENT && errno!=ENOTDIR && errno!=ELOOP) issue("open new directory",errno,path_of(parent,name));
 }
 
 void Index::process() {
@@ -568,6 +597,12 @@ void Index::publish(const string& state, const string& reason) {
     db.put("errors",to_string(errors));
     db.put("overflows",to_string(overflows));
     db.put("skipped",to_string(skipped));
+    string joined;
+    for (size_t i=0;i<skipped_paths.size();++i) {
+        if (i) joined+='\n';
+        joined+=skipped_paths[i];
+    }
+    db.put("skipped_paths",joined);
     db.put("events",to_string(events));
     db.put("watches",to_string(state=="stopped" ? 0 : watches.size()));
     last_pulse=Clock::now();
@@ -595,6 +630,7 @@ void Index::rebuild(const string& reason) {
     cache.reset();
     dirs.clear(); by_ino.clear(); shared.clear(); watches.clear(); pending.clear();
     dirty.clear(); ignored.clear(); recheck.clear(); problem.clear();
+    skipped_paths.clear(); skipped_set.clear();
     next_id=entries=errors=skipped=0;
     exhausted=false;
     rebuilding=true;
@@ -625,9 +661,9 @@ void Index::rebuild(const string& reason) {
     last_scan=Clock::now();
     scan_ms=std::chrono::duration_cast<std::chrono::milliseconds>(last_scan-start).count();
     flush();
-    // Bound the steady-state WAL after a full traversal. A slow external
-    // reader can keep old pages alive; normal incremental commits still work.
-    db.exec("PRAGMA wal_checkpoint(PASSIVE)");
+    // Bound the steady-state WAL after a full traversal. In one-shot scan mode
+    // there is no live daemon, so TRUNCATE reclaims multi-GB WAL files at once.
+    db.exec(live ? "PRAGMA wal_checkpoint(PASSIVE)" : "PRAGMA wal_checkpoint(TRUNCATE)");
 }
 
 void Index::loop() {
