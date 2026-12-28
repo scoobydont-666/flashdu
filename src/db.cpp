@@ -1,6 +1,8 @@
 #include "common.hpp"
 #include "sqlite_api.hpp"
 #include <chrono>
+#include <fcntl.h>
+#include <unistd.h>
 
 int64_t now_ms() {
     using namespace std::chrono;
@@ -16,8 +18,9 @@ DB::DB(const std::string& file, bool readonly) {
         throw std::runtime_error(file + ": " + reason + (readonly ? " (start flashdu watch first)" : ""));
     }
     sqlite3_busy_timeout(handle, 2500);
+    if (readonly && file!=":memory:") probe=open(file.c_str(),O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK);
 }
-DB::~DB() { sqlite3_close_v2(handle); }
+DB::~DB() { sqlite3_close_v2(handle); if (probe>=0) close(probe); }
 void DB::fail(const std::string& context) const {
     throw std::runtime_error(context + ": " + sqlite3_errmsg(handle));
 }

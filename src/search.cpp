@@ -167,7 +167,7 @@ int search(DB& db,const Options& opt) {
         expression+='"'+term+'"';
     }
     const auto root=db.get("root");
-    auto scope=opt.scope.empty()?root:std::filesystem::absolute(opt.scope).lexically_normal().native();
+    auto scope=opt.scope.empty()?root:query_path(opt.scope,root);
     while (scope.size()>1 && scope.back()=='/') scope.pop_back();
     if (scope!=root && root!="/" && scope.compare(0,root.size()+1,root+"/"))
         throw std::runtime_error("search scope outside index");

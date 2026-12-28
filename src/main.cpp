@@ -17,7 +17,7 @@
 using std::string;
 namespace fs = std::filesystem;
 namespace {
-constexpr const char* help = R"(flashdu 1.1.0   Fast indexed disk usage for Linux
+constexpr const char* help = "flashdu " FLASHDU_VERSION R"(   Fast indexed disk usage for Linux
   flashdu [--db FILE] watch ROOT    index one filesystem, then follow changes
   flashdu [--db FILE] scan ROOT     create a point-in-time index and exit
   flashdu [--db FILE] status        show freshness, counters and coverage
@@ -42,7 +42,7 @@ constexpr const char* help = R"(flashdu 1.1.0   Fast indexed disk usage for Linu
   -h, --human-readable     use base-1024 units
   -b, --bytes              apparent bytes, excluding directory bodies
       --apparent-size      logical length instead of allocated space
-  -B, --block-size N       bytes per unit (default 1024)
+  -B, --block-size N       units such as 1, K, 2MiB or GB (default 1024)
   -k, -m                   use KiB or MiB
   -x, --one-file-system    always on, symlinks never followed within a root
   -0, --null               terminate raw paths with NUL
@@ -56,6 +56,7 @@ constexpr const char* help = R"(flashdu 1.1.0   Fast indexed disk usage for Linu
       --vectors FILE       local text word embeddings for semantic expansion
       --require-live       reject a non-ready local index
       --max-age N          fleet report freshness in seconds (default 120)
+      --sample-idle        persist capacity samples even without changes
       --fanotify           supplement inotify with mount-level hints if permitted
       --help, --version
 
@@ -82,6 +83,26 @@ int64_t decimal(const std::string& value) {
         throw std::runtime_error("expected a nonnegative integer");
     return n;
 }
+int64_t block_size(const string& arg) {
+    const auto end=arg.find_first_not_of("0123456789");
+    int64_t n=end==0 ? 1 : decimal(arg.substr(0,end));
+    if (!n || arg.empty()) throw std::runtime_error("invalid block size");
+    if (end==string::npos) return n;
+    auto unit=arg.substr(end);
+    if (unit=="k") unit="K";
+    if (unit=="kB") unit="KB";
+    if (unit=="kiB") unit="KiB";
+    auto power=string("KMGTPE").find(unit.front());
+    const auto tail=unit.substr(1);
+    if (power==string::npos || (tail!="" && tail!="B" && tail!="iB"))
+        throw std::runtime_error("invalid block size suffix");
+    auto base=tail=="B" ? 1000 : 1024;
+    for (size_t i=0;i<=power;++i) {
+        if (n>INT64_MAX/base) throw std::runtime_error("block size too large");
+        n*=base;
+    }
+    return n;
+}
 int64_t since(string s) {
     if (s.empty()) throw std::runtime_error("missing time");
     auto i=string("smhd").find(s.back());
@@ -97,9 +118,9 @@ Options parse(int argc, char** argv) {
     Options o;
     bool threshold_set=false;
     o.db = env("FLASHDU_DB");
-    enum { OPT_DB=256, JSON, BATCH, RESCAN, APPARENT, TOP, HELP, VERSION, SINCE, MINBYTES, FAN, NODE, HOST, REPO, COMMIT, MAXAGE, VECTORS, SCOPE, FRESH };
+    enum { OPT_DB=256, JSON, BATCH, RESCAN, APPARENT, TOP, HELP, VERSION, SINCE, MINBYTES, FAN, NODE, HOST, REPO, COMMIT, MAXAGE, VECTORS, SCOPE, FRESH, SAMPLE_IDLE };
     static const option longs[] = {
-        {"db",1,nullptr,OPT_DB}, {"json",0,nullptr,JSON},
+        {"sample-idle",0,nullptr,SAMPLE_IDLE}, {"db",1,nullptr,OPT_DB}, {"json",0,nullptr,JSON},
         {"batch-ms",1,nullptr,BATCH}, {"rescan-sec",1,nullptr,RESCAN},
         {"apparent-size",0,nullptr,APPARENT}, {"top",1,nullptr,TOP},
         {"since",1,nullptr,SINCE}, {"min-bytes",1,nullptr,MINBYTES}, {"fanotify",0,nullptr,FAN},
@@ -124,6 +145,7 @@ Options parse(int argc, char** argv) {
         case APPARENT: o.apparent = true; break;
         case SINCE: o.since_ms=since(optarg); break;
         case MINBYTES: threshold_set=true; o.min_bytes=decimal(optarg); break;
+        case SAMPLE_IDLE: o.sample_idle=true; break;
         case FAN: o.fanotify=true; break;
         case NODE: o.node=optarg; break;
         case HOST: o.hosts.emplace_back(optarg); break;
@@ -135,13 +157,13 @@ Options parse(int argc, char** argv) {
         case FRESH: o.require_live=true; break;
         case TOP: o.top = number(optarg); break;
         case HELP: std::fputs(help,stdout); std::exit(0);
-        case VERSION: std::puts("flashdu 1.1.0"); std::exit(0);
+        case VERSION: std::puts("flashdu " FLASHDU_VERSION); std::exit(0);
         case 's': o.depth = 0; break;
         case 'd': o.depth = number(optarg,0); break;
         case 'a': o.all = true; break;
         case 'h': o.human = true; break;
         case 'b': o.apparent = true; o.block = 1; o.human = false; break;
-        case 'B': o.block = number(optarg); o.human = false; break;
+        case 'B': o.block = block_size(optarg); o.human = false; break;
         case 'k': o.block = 1024; o.human = false; break;
         case 'm': o.block = 1024*1024; o.human = false; break;
         case '0': o.zero = true; break;
@@ -170,6 +192,7 @@ Options parse(int argc, char** argv) {
     if (o.zero && o.json) throw std::runtime_error("choose either --json or -0");
     if (o.top && o.depth >= 0) throw std::runtime_error("--top conflicts with -s and -d");
     if (o.command=="search" && !threshold_set) o.min_bytes=0;
+    if (o.sample_idle && o.command!="watch") throw std::runtime_error("--sample-idle requires watch");
     if (o.fanotify && o.command!="watch") throw std::runtime_error("--fanotify requires watch");
     if (!o.hosts.empty() && o.command!="fleet") throw std::runtime_error("--host requires fleet");
     if (o.command=="fleet" || o.command=="hive" || o.command=="kernel") return o;
@@ -197,20 +220,28 @@ void init(DB& db, const Options& o) {
             if (id.num(0) != 1178883377) throw std::runtime_error("wrong application_id");
             Stmt version(db,"PRAGMA user_version");
             version.step();
-            if (version.num(0) != 1 && version.num(0) != 2) throw std::runtime_error("unsupported schema version");
+            if (version.num(0) < 1 || version.num(0) > 3) throw std::runtime_error("unsupported schema version");
             if (db.get("root") != o.root) throw std::runtime_error("this DB belongs to another root, use --db FILE");
         }
     }
     db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA cache_size=-32768;"
             "PRAGMA temp_store=MEMORY; PRAGMA journal_size_limit=16777216; BEGIN IMMEDIATE;"
-            "PRAGMA application_id=1178883377; PRAGMA user_version=2;"
+            "PRAGMA application_id=1178883377;"
             "CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY,v TEXT NOT NULL) WITHOUT ROWID;"
             "CREATE TABLE IF NOT EXISTS nodes("
             "id INTEGER PRIMARY KEY, parent INTEGER NOT NULL, name TEXT NOT NULL, kind INTEGER NOT NULL,"
             "dev INTEGER NOT NULL, ino INTEGER NOT NULL, own_alloc INTEGER NOT NULL, own_size INTEGER NOT NULL,"
             "alloc INTEGER NOT NULL, size INTEGER NOT NULL, items INTEGER NOT NULL, UNIQUE(parent,name));"
-            "CREATE INDEX IF NOT EXISTS dirs ON nodes(parent,name) WHERE kind=1;"
-            "CREATE INDEX IF NOT EXISTS by_inode ON nodes(ino) WHERE kind<>1;");
+            "CREATE INDEX IF NOT EXISTS dirs ON nodes(parent,name) WHERE kind=1;");
+    {
+        Stmt version(db,"PRAGMA user_version");
+        version.step();
+        bool migrate=version.num(0)<3;
+        version.reset();
+        if (migrate) db.exec("DROP INDEX IF EXISTS by_inode");
+    }
+    db.exec("CREATE INDEX IF NOT EXISTS by_inode ON nodes(dev,ino) WHERE kind<>1;"
+            "PRAGMA user_version=3;");
     db.put("root",o.root);
     timeline_schema(db);
     db.exec("COMMIT");
@@ -250,6 +281,7 @@ int main(int argc, char** argv) {
             throw std::runtime_error("DB must be an owned private regular file (0600, no hard links)");
         if (flock(lock,LOCK_EX|LOCK_NB)) throw std::runtime_error("another writer has this DB locked");
         DB db(opt.db,false);
+        db.writer=lock;
         init(db,opt);
         return index_fs(db,opt); // flock held until process exit, including DB close
     } catch (const std::exception& e) {

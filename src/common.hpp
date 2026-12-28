@@ -14,7 +14,7 @@ struct Options {
     bool json = false, human = false, apparent = false, all = false, zero = false;
     int depth = -1, top = 0, batch_ms = 100, rescan_sec = 3600;
     int64_t block = 1024, min_bytes=1, since_ms=0;
-    bool fanotify=false, require_live=false;
+    bool fanotify=false, require_live=false, sample_idle=false;
     std::string node, repo, commit, vectors, scope;
     std::vector<std::string> hosts;
     int max_age=120;
@@ -23,6 +23,11 @@ struct Options {
 class DB {
 public:
     sqlite3* handle = nullptr;
+    // Keep this descriptor open through sqlite3_close. Closing a second
+    // descriptor during a read transaction can release SQLite record locks.
+    int probe = -1;
+    int writer = -1; // borrowed from main
+    int64_t heartbeat = 0;
     DB(const std::string& file, bool readonly);
     ~DB();
     DB(const DB&) = delete;
@@ -60,6 +65,7 @@ int index_fs(DB& db, const Options& opt);
 std::string json_path_value(const std::string& path);
 std::string json_string(const std::string& value);
 std::string state_of(DB& db);
+std::string query_path(const std::string& arg, const std::string& root);
 int storage(DB&,const Options&);
 int search(DB&,const Options&);
 void search_begin(DB&);

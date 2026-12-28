@@ -21,3 +21,17 @@ Fork the repository, branch from current main and open a focused pull request. E
 Keep the fast reader and the SQLite fallback consistent. Test link accounting, watcher recovery, byte-exact names and upgrades when relevant. Treat workflow permissions, state privacy and changes to privileged code as explicit review items.
 
 Only the repository owner should merge, after independent approval, resolved discussions and a green build for the latest changes. Do not push directly to main. [Maintainer instructions](admin/README.md) describe how to verify enforcement. Changes are contributed under the [MIT license](LICENSE).
+
+## Extended checks
+
+Run `make test-asan` to build a separate instrumented client and engine under
+`build/sanitized/`. Leak detection is enabled by default. Run `make fuzz` for
+50 independent churn and crash-recovery seeds. Reproduce a particular trial
+with `python3 tests/fuzz.py --start 8161 --seeds 1`. Use the
+[workload guide](bench/README.md) for performance comparisons. The mount and
+systemd lifecycle scripts are reserved for disposable GitHub-hosted VMs.
+
+For releases, tag a reviewed main commit with `v` followed by the three-part
+number in VERSION. The release workflow checks ancestry, retests, builds native
+amd64 and arm64 packages and generates source and payload checksums and build
+attestations. Creating a tag is a separate maintainer action.

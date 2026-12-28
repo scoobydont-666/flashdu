@@ -59,7 +59,11 @@ int main(int argc, char** argv) {
     db.exec("CREATE TABLE nodes(ino INTEGER, dev INTEGER, kind INTEGER);"
             "CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT)");
     Stmt(db, "INSERT INTO nodes VALUES(?,?,0)").bind(1, st.st_ino).bind(2, st.st_dev).run();
-    std::unordered_set<ino_t> recheck;
+    // A matching inode number on a different device must not produce a hint.
+    struct stat external{};
+    require(fstat(outside, &external) == 0, "outside fixture");
+    Stmt(db, "INSERT INTO nodes VALUES(?,?,0)").bind(1, external.st_ino).bind(2, external.st_dev + 1).run();
+    InodeSet recheck;
     FanJournal fan;
     fan.start(root, true);
     require(fan.fd() >= 0, "fixture start");
@@ -70,7 +74,7 @@ int main(int argc, char** argv) {
     require(fan.drain(db, recheck) && recheck.empty(), "unrelated traffic queued work");
     int d = emit(FAN_MODIFY, inside, other);
     int e = emit(FAN_CLOSE_WRITE, inside, other);
-    require(fan.drain(db, recheck) && recheck.size() == 1 && recheck.count(st.st_ino),
+    require(fan.drain(db, recheck) && recheck.size() == 1 && recheck.count({st.st_dev, st.st_ino}),
             "expected one inode hint");
     fan.publish(db);
     require(db.get("fanotify_hits") == "1" && db.get("fanotify_active") == "1", "counters");

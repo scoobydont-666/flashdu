@@ -3,7 +3,10 @@ Description=Flashdu home directory usage index
 Documentation=man:flashdu(1)
 
 [Service]
-Type=simple
+Type=notify
+NotifyAccess=main
+TimeoutStartSec=30min
+WatchdogSec=120s
 ExecStart=/usr/bin/flashdu watch %h
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure

@@ -118,17 +118,21 @@ class Observability(unittest.TestCase):
         self.assertEqual(target.read_bytes(), b"unchanged")
 
     def test_forecast_metric_contract(self):
-        # Synthetic capacity series in a disposable DB, entirely separate from
-        # the live writer test. Mark this fixture ready to exercise ETA export.
-        invoke(*self.cli, "scan", self.root)
+        # Retain a genuine live writer while exercising a synthetic series.
+        watcher = subprocess.Popen([*self.cli, "watch", self.root, "--rescan-sec", "0"])
+        self.addCleanup(watcher.wait, timeout=5)
+        self.addCleanup(watcher.terminate)
+        deadline = time.monotonic() + 10
+        while subprocess.run([*self.cli, "status"], capture_output=True).returncode:
+            self.assertIsNone(watcher.poll())
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(.02)
         now = time.time_ns() // 1_000_000
         with closing(sqlite3.connect(self.db)) as db:
             db.execute("DELETE FROM tl_space")
             for i in range(3):
                 db.execute("INSERT INTO tl_space VALUES(?,?,?,?,?,?,?,?)",
                            (now - (2-i)*60000, 1, 1, 1, 200000, 120000-i*6000, 10000-i*420, 1))
-            db.executemany("UPDATE meta SET v=? WHERE k=?", [
-                ("ready", "state"), (str(os.getpid()), "pid"), (str(now//1000), "heartbeat")])
             db.commit()
         report = gauges(invoke(*self.cli, "metrics", "--since", "24h"))
         self.assertEqual(report["time_to_full_seconds"], 1080)

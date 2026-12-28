@@ -1,6 +1,17 @@
 # Changelog
 
-## 1.1.0 · candidate
+## 1.1.1 · candidate
+
+- Respect Linux mount IDs, track device and inode pairs throughout the graph and recheck speculative allocations after close.
+- Limit directory move work to affected hard links. Recover from queue overflow with backoff and reclaim pinned WAL space after readers leave.
+- Publish monotonic heartbeats without idle disk writes. Use `watch --sample-idle` to keep recording volume observations between changes.
+- Support symlinked query prefixes, binary and decimal block units, status exit codes, service readiness and watchdog notifications.
+- Exercise multiple filesystems, both native executables under sanitizers, crash recovery and package lifecycle in CI. Generate release manifests directly from a version tag.
+- Add eight benchmark scenarios with confidence intervals and watcher resource accounting.
+
+**Upgrade.** Stop legacy writers, install both executables together and restart the selected watcher. The new writer migrates schemas 1 and 2 to 3, including existing directory history. An older writer needs a separate database.
+
+## 1.1.0 · initial candidate
 
 - Track directory history, rank growth and forecast volume exhaustion from free-space observations.
 - Group same-size files by verified SHA-256 and estimate reclaimable regular-file blocks across selections.

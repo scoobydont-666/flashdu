@@ -20,7 +20,7 @@ Use the parent's history to measure its actual net change. Files directly in the
 
 ## Interpret a forecast
 
-The watcher samples available space from `fstatvfs` during complete walks and approximately once a minute, including idle periods. The default forecast window is 24 hours. The fitted rates use actual sample times and ordinary least squares.
+The watcher samples available space from `fstatvfs` during full walks and on the first commit after a minute elapses. A live forecast refreshes an old reading on demand without writing. For continuous volume forecasting on quiet trees, pass `--sample-idle` to `watch`. This explicitly persists readings about once per minute during idle periods. Without that option a long gap resets the fit until there is enough fresh data. The default forecast window is 24 hours. The fitted rates use actual sample times and ordinary least squares.
 
 | JSON field | Meaning |
 | --- | --- |
@@ -45,9 +45,9 @@ A growing model cache can coexist with increasing free space if another process 
 
 ## Storage and recovery
 
-The first `watch` or `scan` with a timeline-capable writer adds the tables to a version 1 Flashdu index. It preserves the root binding and generation. History begins with that writer's first completed observation. An older index cannot supply earlier measurements.
+The first `watch` or `scan` with a timeline-capable writer adds the tables to a version 1 Flashdu index. Version 3 databases also record parent devices and migrate existing version 2 intervals. It preserves the root binding and generation. History begins with that writer's first completed observation. An older index cannot supply earlier measurements.
 
-During event processing, temporary SQLite triggers collect the affected directory inodes. The same transaction commits the new directory totals and changed time intervals. Each interval stores the directory's device and inode, its parent inode, its name and its totals. This lets a historical lookup reconstruct the parent chain valid at the requested time. Moving one directory does not require copying its whole descendant history. Full scans compare directory identities and totals, even when the scan assigns new database identifiers.
+During event processing, temporary SQLite triggers collect the affected directory inodes. The same transaction commits the new directory totals and changed time intervals. Each interval stores the directory's device and inode, its parent's device and inode, its name and its totals. This lets a historical lookup reconstruct the parent chain valid at the requested time. Moving one directory does not require copying its whole descendant history. Full scans compare directory identities and totals, even when the scan assigns new database identifiers.
 
 The writer checks retention during sampling about once per minute. It keeps up to 30 days of history with up to 500,000 closed directory intervals and 43,200 space readings after each sweep. It always preserves current directories and expires whole batches together. A busy writer may retain a shorter interval. History and growth use the earliest retained time by default and clip older requests to it. SQLite can reuse freed pages without immediately shrinking the database file.
 

@@ -1,4 +1,4 @@
-# Flashdu 1.1.0
+# Flashdu 1.1.1
 
 du, but in a flash!
 
@@ -10,14 +10,14 @@ totals in time proportional to path depth. Queries never walk the requested
 subtree. The index stores names, graph edges, inode identities and sizes.
 Only the opt-in duplicates command reads indexed file bodies.
 
-## Install on Ubuntu 24.04 amd64
+## Install on Ubuntu 24.04
 
 After building the package, install it from the output directory. It includes the native
 client, engine, manual page and two optional service units. Installation starts
 neither service and leaves GNU du intact.
 
 ```sh
-sudo apt install ./flashdu_1.1.0_amd64.deb
+sudo apt install ./flashdu_1.1.1_amd64.deb
 systemctl --user daemon-reload
 systemctl --user enable --now flashdu.service
 flashdu status
@@ -28,7 +28,7 @@ The first walk takes time. Wait for `ready` before relying on live totals.
 For the first few milliseconds the index may not exist yet. To see logs use
 `journalctl --user -u flashdu.service`. To stop it use
 `systemctl --user disable --now flashdu.service`. Removing the package leaves
-the private index in place. Stop enabled services before removal or upgrading.
+the private index in place. The package stops managed services for upgrades and removal. Explicitly start the desired service again after upgrading. Stop any manually launched writers yourself.
 
 ## Useful queries
 
@@ -47,7 +47,9 @@ systemctl --user reload flashdu      # force full reconciliation
 Without a path Flashdu queries the current directory. Output paths are absolute.
 Use `--` before a filename that looks like a command or option.
 Most common GNU du options are supported. See `flashdu --help` for the exact set.
-Default output uses 1024-byte units rounded up. Size suffixes are base 1024.
+Default output uses 1024-byte units rounded up. Human-readable output uses base 1024. For `-B` use bytes or a positive
+multiplier and K through E. K and KiB mean 1024, KB means 1000. The multiplier
+defaults to one. Overflow and zero units fail with exit code 1.
 Text output quotes control characters. Use `-0` for byte-exact filenames.
 Invalid UTF-8 in JSON is replaced for display and preserved in `path_hex`.
 
@@ -82,7 +84,7 @@ without those exclusions, place the DB outside that tree.
 ### Optional root filesystem service
 
 The following service reads metadata as root, including private paths. Its
-index is private to root. It stays on the same device as /. Use a separate
+index is private to root. It stays on the root mount. Use a separate
 index for a separate /home, /data or other mounted filesystem. Avoid
 running two watchers over the same data without a reason.
 
@@ -125,7 +127,7 @@ systemctl --user daemon-reload
 systemctl --user enable --now flashdu.service
 ```
 
-Build the Debian package on a matching amd64 system with
+Build the Debian package on a matching amd64 or arm64 system with
 `packaging/build-deb.sh build/dist`. The supplied binary package can be built
 with GCC on Debian 13 and requires glibc 2.38+, libstdc++6, libgcc-s1 and
 libsqlite3-0 and libcrypto.so.3. On other systems rebuild locally.
@@ -164,6 +166,39 @@ libsqlite3-0 and libcrypto.so.3. On other systems rebuild locally.
   Use --rescan-sec 0 to disable only timed walks. SIGHUP requests a repair.
   Watch overflows trigger automatic reconciliation and increment overflows.
 
+## Health checks and recovery
+
+`flashdu status --json` prints the state even when coverage is incomplete.
+Inspect the exit status before using the output. For a regular query, use
+`--require-live` to reject stale data.
+
+| Exit | Meaning for status |
+| --- | --- |
+| 0 | Ready |
+| 1 | Argument or database error, or failed explicit live requirement |
+| 2 | Degraded coverage |
+| 3 | Starting, repairing, offline snapshot, stopped or stale |
+
+The writer holds a database lock for its lifetime. It moves a second byte-range
+lock every five seconds using monotonic time. This publishes a heartbeat through
+the kernel without changing any file. The live table carries its own pulse.
+On process exit the kernel drops both. A stalled pulse older than 30 seconds
+invalidates the ready state. Wall time remains in reports and history.
+A failed live table attachment is retried on SIGHUP or the next full walk.
+After a rebuild, a pinned WAL is checked again while idle so a departed reader
+does not leave a large file behind indefinitely.
+
+The systemd units wait for the first committed generation and use the event
+loop for watchdog messages. Check coverage separately. An initial degraded
+index can still respond to queries. Repeated queue loss during a rebuild backs
+off from 100 ms to five seconds. A new failure after unrelated successful
+batches starts a fresh retry cycle.
+
+Files with more than 64 KiB of allocation beyond logical EOF are checked again
+after roughly 250 ms and 1.5 s. The queue is keyed by device and inode. A
+persistent reservation costs at most two follow-up checks per observation.
+Later silent filesystem changes can still require a reconciliation walk.
+
 ## Accuracy and operating limits
 
 Allocated space is st_blocks times 512, including directory allocations.
@@ -172,8 +207,13 @@ regular file and symlink lengths, excluding directory lengths. Older GNU du
 versions may add directory lengths. Hard links are deduplicated by device and
 inode within each result. Reflinked or compressed data, snapshots and open
 unlinked files can make totals differ from free-space changes. Symlinks are
-leaves. The initial root is canonicalized, so query it by its real path.
-Directories on another device and repeated directory inodes are skipped.
+leaves. Usage queries resolve symlinks in ancestor components and preserve
+the final link itself. A symlink outside the tree can also name the indexed root.
+Use real paths for storage analysis. Linux mount IDs exclude other mounts
+including bind mounts. Different device IDs for files on one OverlayFS mount
+are supported. On kernels without mount IDs, directory device numbers provide
+a fallback that cannot distinguish same-device bind mounts. Repeated directory
+identities are skipped.
 Use local filesystems supporting inotify, POSIX locks and SQLite WAL.
 
 * `ready` means the last completed walk and subsequent batches have no recorded

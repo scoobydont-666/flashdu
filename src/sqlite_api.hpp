@@ -10,6 +10,7 @@ struct sqlite3_stmt;
 int sqlite3_open_v2(const char*,sqlite3**,int,const char*);
 int sqlite3_close_v2(sqlite3*);
 int sqlite3_busy_timeout(sqlite3*,int);
+void sqlite3_progress_handler(sqlite3*,int,int(*)(void*),void*);
 const char* sqlite3_errmsg(sqlite3*);
 int sqlite3_exec(sqlite3*,const char*,int(*)(void*,int,char**,char**),void*,char**);
 int sqlite3_prepare_v2(sqlite3*,const char*,int,sqlite3_stmt**,const char**);

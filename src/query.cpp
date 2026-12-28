@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <memory>
+#include <sys/file.h>
 #include <unordered_map>
 
 namespace {
@@ -119,14 +120,18 @@ struct Snapshot {
         heartbeat_age = heartbeat > 0 ? std::max<int64_t>(0, now / 1000 - heartbeat) : -1;
         if (state == "ready" || state == "scanning" || state == "repairing" || state == "degraded") {
             auto pid = number("pid");
-            if (pid <= 0 || pid > INT_MAX || (kill(static_cast<pid_t>(pid), 0) && errno == ESRCH)) {
-                state = "stale";
-                reason = "indexer is no longer running";
+            heartbeat_age=live_api::pulse_age(db.probe,pid);
+            if (heartbeat_age<0 || pid>INT_MAX || (kill(static_cast<pid_t>(pid),0) && errno==ESRCH)) {
+                state="stale";
+                reason="writer pulse absent or owned by another process";
             } else if (state == "ready" && heartbeat_age > 30) {
                 state = "stale";
                 reason = "indexer heartbeat is overdue";
             }
         }
+        if (heartbeat_age>=0 && state!="stale")
+            meta["heartbeat"]=std::to_string(now/1000-heartbeat_age);
+        db.heartbeat=number("heartbeat");
         Stmt row(db, "SELECT id,kind,alloc,size,items FROM nodes WHERE id=1");
         if (row.step()) root = Node(row);
     }
@@ -173,12 +178,6 @@ struct Output {
         if (std::fflush(stdout)) throw std::runtime_error("cannot flush output");
     }
 };
-
-string absolute_path(const string& arg) {
-    auto p = std::filesystem::absolute(arg).lexically_normal();
-    if (p != p.root_path() && p.filename().empty()) p = p.parent_path();
-    return p == p.root_path() ? "/" : p.native();
-}
 
 Node lookup(DB& db, const Snapshot& snap, const string& path) {
     if (path == snap.path) return snap.root;
@@ -249,6 +248,23 @@ void list(DB& db, const Options& opt, Output& out, const Node& base, string path
 }
 } // namespace
 
+std::string query_path(const std::string& arg,const std::string& root) {
+    namespace fs=std::filesystem;
+    auto p=fs::absolute(arg);
+    if (p!=p.root_path() && p.filename().empty()) p=p.parent_path();
+    if (p==p.root_path()) return "/";
+    // Resolve ancestors before reducing "..". Preserve the indexed leaf,
+    // including broken links. A link outside the tree can name the root.
+    std::error_code ec;
+    auto parent=fs::weakly_canonical(p.parent_path(),ec);
+    if (!ec) p=parent/p.filename();
+    p=p.lexically_normal();
+    if (p!=p.root_path() && p.filename().empty()) p=p.parent_path();
+    if (root!="/" && p!=root && p.native().compare(0,root.size()+1,root+"/") &&
+        fs::canonical(p,ec)==root && !ec) return root;
+    return p.native();
+}
+
 std::string json_path_value(const std::string& path) {
     std::string out;
     json_path(out,path,"path");
@@ -272,7 +288,7 @@ int query(DB& db, const Options& opt) {
     int result = 0;
     Output out(opt);
     auto visit = [&](const string& arg) {
-        string path = absolute_path(arg);
+        string path = query_path(arg,snap.path);
         Node node = lookup(db, snap, path);
         if (node.id) list(db, opt, out, node, path);
         else {
@@ -303,7 +319,8 @@ int status(DB& db, const Options& opt) {
         for (const char* key : {"pid", "heartbeat", "updated", "watches", "errors", "overflows",
                                 "generation", "last_scan_ms", "events", "skipped",
                                 "fanotify_active", "fanotify_errno", "fanotify_events", "fanotify_hits",
-                                "fanotify_overflows", "search_index"}) {
+                                "fanotify_overflows", "search_index", "move_count", "last_move_ns",
+                                "move_total_ns", "allocation_checks"}) {
             out += ",\"";
             out += key;
             out += "\":" + std::to_string(s.number(key));
@@ -325,5 +342,5 @@ int status(DB& db, const Options& opt) {
     }
     write_output(out);
     if (std::fflush(stdout)) throw std::runtime_error("cannot flush output");
-    return 0;
+    return s.state=="ready" ? 0 : s.state=="degraded" ? 2 : 3;
 }

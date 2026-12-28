@@ -2,6 +2,8 @@
 #include "timeline.hpp"
 #include "kernel.hpp"
 #include "live.hpp"
+#include "service.hpp"
+#include "sqlite_api.hpp"
 #include <climits>
 #include <algorithm>
 #include <cerrno>
@@ -12,6 +14,7 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <memory>
+#include <map>
 #include <poll.h>
 #include <sys/inotify.h>
 #include <sys/stat.h>
@@ -37,7 +40,7 @@ void handle_signal(int sig) {
     else stopping = 1;
 }
 struct Interrupted {};
-struct Retry { string reason; };
+struct Retry { string reason; bool loss=false; };
 [[noreturn]] void system_error(const string& context) {
     throw std::runtime_error(context + ": " + std::strerror(errno));
 }
@@ -71,15 +74,20 @@ int kind(const Stat& st) {
 struct Directory {
     ID parent;
     string name;
+    dev_t dev;
     ino_t ino;
     Usage own, total;
     int wd=-1;
     size_t slot=SIZE_MAX;
+    // Shared inodes currently covered by this directory subtree (O(affected) moves/deletes).
+    InodeSet shared_inos;
 };
 struct Entry {
     ID id=0, type=0;
+    dev_t dev=0;
     ino_t ino=0;
     Usage own;
+    InodeKey key() const { return {dev,ino}; }
 };
 struct Group {
     Usage own;
@@ -101,16 +109,26 @@ class Index {
     Fd root, notify;
     FanJournal fan;
     LiveStore cache;
+    Service service;
+    bool checkpoint_pending=false;
     Stat base{}, db_dir{};
+    MountBoundary boundary;
     string db_name;
     std::unordered_map<ID,Directory> dirs;
-    std::unordered_map<ino_t,ID> by_ino;
+    std::unordered_map<InodeKey,ID,InodeHash> by_ino;
     std::unordered_map<int,ID> watches;
     // Only multiply represented files need a persistent in-memory alias list.
-    std::unordered_map<ino_t,Group> shared;
+    std::unordered_map<InodeKey,Group,InodeHash> shared;
     IdSet dirty, ignored;
-    std::unordered_set<ino_t> recheck;
+    InodeSet recheck;
     Changes pending;
+    // Keep one timer per inode, shared by all hard links. Ordered deadlines
+    // avoid scanning the entire queue on each event loop iteration.
+    struct Check { InodeKey key; bool final; };
+    using Timers = std::multimap<Clock::time_point,Check>;
+    Timers timers;
+    std::unordered_map<InodeKey,Timers::iterator,InodeHash> scheduled;
+    ID move_count=0, move_total_ns=0, last_move_ns=0, allocation_checks=0;
     ID next_id=0, entries=0, errors=0, skipped=0, overflows=0, events=0;
     ID generation=0, scan_ms=0;
     bool rebuilding=false, exhausted=false;
@@ -122,10 +140,10 @@ public:
           insert(db,"INSERT INTO nodes(id,parent,name,kind,dev,ino,own_alloc,own_size,alloc,size,items)"
                     " VALUES(?8,?1,?2,?3,?4,?5,?6,?7,?6,?7,1)"),
           update(db,"UPDATE nodes SET own_alloc=?,alloc=?,size=?,items=? WHERE id=?"),
-          fetch(db,"SELECT id,kind,ino,own_alloc,own_size FROM nodes WHERE parent=? AND name=?"),
+          fetch(db,"SELECT id,kind,dev,ino,own_alloc,own_size FROM nodes WHERE parent=? AND name=?"),
           erase(db,"DELETE FROM nodes WHERE id=?"),
-          peers(db,"SELECT parent,own_alloc,own_size FROM nodes WHERE ino=? AND kind<>1"),
-          refresh(db,"UPDATE nodes SET alloc=?1,own_alloc=?1,size=?2,own_size=?2 WHERE ino=?3 AND kind<>1"),
+          peers(db,"SELECT parent,own_alloc,own_size FROM nodes WHERE dev=? AND ino=? AND kind<>1"),
+          refresh(db,"UPDATE nodes SET alloc=?1,own_alloc=?1,size=?2,own_size=?2 WHERE dev=?3 AND ino=?4 AND kind<>1"),
           children(db,"SELECT id FROM nodes WHERE parent=? AND kind=1"),
           clear(db,"DELETE FROM nodes WHERE parent=?"),
           relink(db,"UPDATE nodes SET parent=?,name=? WHERE id=?") {
@@ -138,7 +156,8 @@ public:
     int run();
 private:
     bool internal(ID dir, const string& name) const {
-        if (base.st_dev!=db_dir.st_dev || dirs.at(dir).ino!=db_dir.st_ino) return false;
+        const auto& d=dirs.at(dir);
+        if (d.dev!=db_dir.st_dev || d.ino!=db_dir.st_ino) return false;
         return name==db_name || name==db_name+"-wal" || name==db_name+"-shm" || name==db_name+"-journal" || name==db_name+"-live";
     }
     void issue(const string& what, int err) {
@@ -147,6 +166,28 @@ private:
             problem=what + ": " + std::strerror(err);
             std::fprintf(stderr,"flashdu: incomplete coverage: %s\n",problem.c_str());
         }
+    }
+    bool same_mount(int fd, const char* name, const Stat& st) {
+        if (boundary.contains(fd,name,st)) return true;
+        if (!errno) ++skipped;
+        else if (errno!=ENOENT) issue("check mount ID",errno);
+        return false;
+    }
+    // Filesystems can release speculative post-EOF blocks after close
+    // without sending another event. Only a real observation can arm a
+    // new pair of checks. A permanently preallocated file must go idle.
+    void verify_allocation(const Stat& st, bool deferred=false) {
+        if (!live || !S_ISREG(st.st_mode)) return;
+        const bool excess=st.st_blocks > st.st_size/512 + 128;
+        if (!excess && scheduled.empty()) return;
+        InodeKey key{st.st_dev,st.st_ino};
+        if (excess && deferred) return;
+        auto it=scheduled.find(key);
+        if (it!=scheduled.end()) {
+            timers.erase(it->second);
+            scheduled.erase(it);
+        }
+        if (excess) scheduled.emplace(key,timers.emplace(Clock::now()+250ms,Check{key,false}));
     }
     void adjust(ID id, Usage delta) {
         while (id) {
@@ -162,12 +203,15 @@ private:
             dirty.insert(pair.first);
         }
     }
-    void cover(Group& g, ID parent, ID count, bool charge) {
+    void cover(InodeKey key, Group& g, ID parent, ID count, bool charge) {
         for (ID id=parent;id;id=dirs.at(id).parent) {
             auto& refs=g.covered[id];
-            if (!refs && charge) {
-                dirs.at(id).total+=g.own;
-                dirty.insert(id);
+            if (!refs) {
+                dirs.at(id).shared_inos.insert(key);
+                if (charge) {
+                    dirs.at(id).total+=g.own;
+                    dirty.insert(id);
+                }
             }
             refs+=count;
         }
@@ -184,14 +228,15 @@ private:
         fetch.bind(1,parent).bind(2,name);
         Entry row;
         if (fetch.step())
-            row={fetch.num(0),fetch.num(1),static_cast<ino_t>(fetch.num(2)),{fetch.num(3),fetch.num(4),1}};
+            row={fetch.num(0),fetch.num(1),static_cast<dev_t>(fetch.num(2)),
+                 static_cast<ino_t>(fetch.num(3)),{fetch.num(4),fetch.num(5),1}};
         fetch.reset();
         return row;
     }
     ID add(ID parent, const string& name, const Stat& st) {
         auto u=measure(st);
-        insert.bind(1,parent).bind(2,name).bind(3,kind(st)).bind(4,st.st_dev)
-              .bind(5,st.st_ino).bind(6,u.alloc).bind(7,u.size).bind(8,++next_id).run();
+        insert.bind(1,parent).bind(2,name).bind(3,kind(st)).bind(4,static_cast<ID>(st.st_dev))
+              .bind(5,static_cast<ID>(st.st_ino)).bind(6,u.alloc).bind(7,u.size).bind(8,++next_id).run();
         return db.rowid();
     }
     void add_file(ID parent, const string& name, const Stat& st);
@@ -200,8 +245,17 @@ private:
     void walk(int fd, ID parent, const string& name);
     void listen(ID id, int fd);
     void drain();
+    void checkpoint() {
+        // A WAL reader may pin the previous generation. Do not wait for it
+        // or retry forever after catch-up. Reclaim space once readers leave.
+        sqlite3_busy_timeout(db.handle,0);
+        Stmt result(db,"PRAGMA wal_checkpoint(TRUNCATE)");
+        checkpoint_pending=!result.step() || result.num(0)!=0;
+        result.reset();
+        sqlite3_busy_timeout(db.handle,2500);
+    }
     int open_dir(ID id);
-    void reconcile(ID parent, int fd, const string& name);
+    void reconcile(ID parent, int fd, const string& name, bool deferred=false);
     void process();
     void publish(const string& state, const string& reason);
     void flush(bool rebuilt=false);
@@ -215,40 +269,45 @@ private:
 // the inode index also finds aliases whose previous link count used to be 1.
 void Index::add_file(ID parent, const string& name, const Stat& st) {
     auto u=measure(st);
+    InodeKey key{st.st_dev, st.st_ino};
     if (st.st_nlink>1 || !rebuilding) {
-        auto found=shared.find(st.st_ino);
+        auto found=shared.find(key);
         if (found==shared.end()) {
-            peers.bind(1,st.st_ino);
+            peers.bind(1,static_cast<ID>(st.st_dev)).bind(2,static_cast<ID>(st.st_ino));
             while (peers.step()) {
-                auto& g=shared[st.st_ino];
+                auto& g=shared[key];
                 ID p=peers.num(0);
                 ++g.parents[p];
                 ++g.names;
                 g.own={peers.num(1),peers.num(2),1};
-                cover(g,p,1,false);
+                cover(key,g,p,1,false);
             }
             peers.reset();
-            found=shared.find(st.st_ino);
+            found=shared.find(key);
         }
         if (found!=shared.end()) {
             auto& g=found->second;
             if (g.own.alloc!=u.alloc || g.own.size!=u.size) {
                 apply(g,{u.alloc-g.own.alloc,u.size-g.own.size,0});
-                refresh.bind(1,u.alloc).bind(2,u.size).bind(3,st.st_ino).run();
+                refresh.bind(1,u.alloc).bind(2,u.size)
+                       .bind(3,static_cast<ID>(st.st_dev)).bind(4,static_cast<ID>(st.st_ino)).run();
                 g.own=u;
             }
             ++g.parents[parent];
             ++g.names;
-            cover(g,parent,1,true);
+            cover(key,g,parent,1,true);
             add(parent,name,st);
+            verify_allocation(st);
             return;
         }
     }
     add(parent,name,st);
     adjust(parent,u);
+    verify_allocation(st);
 }
 void Index::remove_file(ID parent, const Entry& row) {
-    auto found=shared.find(row.ino);
+    InodeKey key=row.key();
+    auto found=shared.find(key);
     if (found==shared.end()) adjust(parent,-row.own);
     else {
         auto& g=found->second;
@@ -260,12 +319,16 @@ void Index::remove_file(ID parent, const Entry& row) {
             if (it==g.covered.end()) throw Retry{"missing shared ancestor"};
             if (!--it->second) {
                 g.covered.erase(it);
+                dirs.at(id).shared_inos.erase(key);
                 dirs.at(id).total+=-g.own;
                 dirty.insert(id);
             }
         }
-        recheck.insert(row.ino);
-        if (--g.names<2) shared.erase(found);
+        recheck.insert(key);
+        if (--g.names<2) {
+            for (auto& [anc,_]:g.covered) dirs.at(anc).shared_inos.erase(key);
+            shared.erase(found);
+        }
     }
     erase.bind(1,row.id).run();
 }
@@ -274,6 +337,7 @@ void Index::remove_file(ID parent, const Entry& row) {
 // so a file straddling the old and new parents is never double-counted.
 // A zero target removes the subtree, without accessing deleted file paths.
 void Index::change_dir(ID id, ID target, const string& name) {
+    const auto started=Clock::now();
     auto& d=dirs.at(id);
     cache.forget(d);
     dirty.insert(id);
@@ -284,11 +348,12 @@ void Index::change_dir(ID id, ID target, const string& name) {
     }
     for (ID p=target;p;p=dirs.at(p).parent)
         if (p==id) throw Retry{"overlapping directory moves"};
-    vector<ino_t> affected;
-    for (auto& [ino,g]:shared) {
-        if (!g.covered.count(id)) continue;
-        affected.push_back(ino);
+    // Only inspect shared inodes covered by subtree `id` (O(affected) instead of O(|shared|)).
+    vector<InodeKey> affected(d.shared_inos.begin(), d.shared_inos.end());
+    for (auto key:affected) {
+        auto& g=shared.at(key);
         apply(g,-g.own);
+        for (auto& [anc,_]:g.covered) dirs.at(anc).shared_inos.erase(key);
         g.covered.clear();
     }
     adjust(d.parent,-d.total);
@@ -312,26 +377,34 @@ void Index::change_dir(ID id, ID target, const string& name) {
                 watches.erase(gone.wd);
                 inotify_rm_watch(notify.fd,gone.wd);
             }
-            by_ino.erase(gone.ino);
+            by_ino.erase({gone.dev,gone.ino});
             dirty.erase(p);
             dirs.erase(p);
         }
         erase.bind(1,id).run();
     }
-    for (auto ino:affected) {
-        auto& g=shared.at(ino);
+    for (auto key:affected) {
+        auto& g=shared.at(key);
         ID original=g.names;
         for (auto it=g.parents.begin();it!=g.parents.end();) {
             if (!dirs.count(it->first)) {
                 g.names-=it->second;
                 it=g.parents.erase(it);
             } else {
-                cover(g,it->first,it->second,true);
+                cover(key,g,it->first,it->second,true);
                 ++it;
             }
         }
-        if (g.names!=original && g.names) recheck.insert(ino);
-        if (g.names<2) shared.erase(ino);
+        if (g.names!=original && g.names) recheck.insert(key);
+        if (g.names<2) {
+            for (auto& [anc,_]:g.covered) dirs.at(anc).shared_inos.erase(key);
+            shared.erase(key);
+        }
+    }
+    if (target) {
+        last_move_ns=std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-started).count();
+        move_total_ns+=last_move_ns;
+        ++move_count;
     }
 }
 void Index::listen(ID id, int fd) {
@@ -354,22 +427,23 @@ void Index::walk(int fd, ID parent, const string& name) {
     Fd guard(fd);
     Stat st{};
     if (fstat(fd,&st)) { issue("stat directory",errno); return; }
-    if (st.st_dev!=base.st_dev) { ++skipped; return; }
-    if (by_ino.count(st.st_ino)) {
+    if (!same_mount(fd,"",st)) return;
+    InodeKey dkey{st.st_dev, st.st_ino};
+    if (by_ino.count(dkey)) {
         // A previous edge may be awaiting its deletion event when a move-in
         // contains a subtree we already watch. Never silently skip that edge.
         if (!rebuilding) throw Retry{"overlapping move-in"};
         // If its first edge disappeared, the destination might have been
         // created before its parent was watched. Only skip a stable alias.
-        Fd original(open_dir(by_ino.at(st.st_ino)));
+        Fd original(open_dir(by_ino.at(dkey)));
         if (original.fd<0) throw Retry{"directory moved into an unvisited parent"};
         ++skipped;
         return;
     }
     ID id=add(parent,name,st);
     auto u=measure(st);
-    dirs.emplace(id,Directory{parent,name,st.st_ino,u,{}});
-    by_ino[st.st_ino]=id;
+    dirs.emplace(id,Directory{parent,name,st.st_dev,st.st_ino,u,{},-1,SIZE_MAX,{}});
+    by_ino[dkey]=id;
     adjust(id,u);
     listen(id,fd);
     struct CloseDir { void operator()(DIR* dir) const { closedir(dir); } };
@@ -382,7 +456,7 @@ void Index::walk(int fd, ID parent, const string& name) {
         if (!e) { if (errno) issue("readdir",errno); break; }
         if (e->d_name[0]=='.' && (!e->d_name[1] || (e->d_name[1]=='.' && !e->d_name[2]))) continue;
         if (stopping) throw Interrupted{};
-        if (live && (++entries%1024)==0) drain();
+        if (live && (++entries%256)==0) drain();
         string child(e->d_name);
         if (internal(id,child)) continue;
         Stat cs{};
@@ -390,18 +464,19 @@ void Index::walk(int fd, ID parent, const string& name) {
             if (errno!=ENOENT) issue("stat entry",errno);
             continue;
         }
-        if (cs.st_dev!=base.st_dev) { ++skipped; continue; }
+        if (!same_mount(fd,child.c_str(),cs)) continue;
         if (!S_ISDIR(cs.st_mode)) { add_file(id,child,cs); continue; }
         int sub=openat(fd,child.c_str(),OPEN_DIR);
         if (sub<0) {
             int err=errno;
             if (err==ENOENT || err==ENOTDIR || err==ELOOP) continue;
             issue("open subdirectory",err);
-            if (!by_ino.count(cs.st_ino)) {
+            InodeKey ckey{cs.st_dev, cs.st_ino};
+            if (!by_ino.count(ckey)) {
                 ID subid=add(id,child,cs);
                 Usage own=measure(cs);
-                dirs.emplace(subid,Directory{id,child,cs.st_ino,own,{}});
-                by_ino[cs.st_ino]=subid;
+                dirs.emplace(subid,Directory{id,child,cs.st_dev,cs.st_ino,own,{},-1,SIZE_MAX,{}});
+                by_ino[ckey]=subid;
                 adjust(subid,own);
             }
         } else walk(sub,id,child);
@@ -410,7 +485,8 @@ void Index::walk(int fd, ID parent, const string& name) {
 }
 
 void Index::drain() {
-    if (!fan.drain(db,recheck)) throw Retry{"fanotify stream lost"};
+    service.tick();
+    if (!fan.drain(db,recheck)) throw Retry{"fanotify stream lost",true};
     alignas(inotify_event) char buf[65536];
     // Limit each drain pass so a sustained producer cannot starve commits.
     for (int pass=0;pass<32 && !stopping;++pass) {
@@ -419,13 +495,13 @@ void Index::drain() {
             if (errno==EAGAIN || errno==EINTR) return;
             system_error("read inotify");
         }
-        if (!n) throw Retry{"inotify stream ended"};
+        if (!n) throw Retry{"inotify stream ended",true};
         for (ssize_t off=0;off<n;) {
             auto* e=reinterpret_cast<const inotify_event*>(buf+off);
             off+=sizeof(*e)+e->len;
             if (e->mask & IN_Q_OVERFLOW) {
                 ++overflows;
-                throw Retry{"inotify overflow"};
+                throw Retry{"inotify overflow",true};
             }
             auto found=watches.find(e->wd);
             if (found==watches.end()) continue;
@@ -457,29 +533,33 @@ int Index::open_dir(ID id) {
         fd.reset(openat(fd.fd,part.name.c_str(),OPEN_DIR));
         if (fd.fd<0) return -1;
         Stat st{};
-        if (fstat(fd.fd,&st) || st.st_dev!=base.st_dev || st.st_ino!=part.ino) return -1;
+        if (fstat(fd.fd,&st) || st.st_dev!=part.dev || st.st_ino!=part.ino ||
+            !boundary.contains(fd.fd,"",st)) return -1;
     }
     return fd.release();
 }
 
-void Index::reconcile(ID parent, int fd, const string& name) {
+void Index::reconcile(ID parent, int fd, const string& name, bool deferred) {
     Stat st{};
     bool exists=fstatat(fd,name.c_str(),&st,AT_SYMLINK_NOFOLLOW)==0;
     if (!exists && errno!=ENOENT) { issue("refresh entry",errno); return; }
-    if (exists && st.st_dev!=base.st_dev) { exists=false; ++skipped; }
+    if (exists && !same_mount(fd,name.c_str(),st)) exists=false;
     auto old=get(parent,name);
-    if (old.id && exists && old.ino==st.st_ino && old.type==kind(st)) {
+    InodeKey key{st.st_dev, st.st_ino};
+    if (old.id && exists && old.key()==key && old.type==kind(st)) {
         if (old.type==1) { sync_dir(old.id,st); return; }
         Usage u=measure(st);
+        verify_allocation(st,deferred);
         if (old.own.alloc==u.alloc && old.own.size==u.size) return;
-        auto aliases=shared.find(st.st_ino);
+        auto aliases=shared.find(key);
         Usage delta{u.alloc-old.own.alloc,u.size-old.own.size,0};
         if (aliases==shared.end()) adjust(parent,delta);
         else {
             apply(aliases->second,delta);
             aliases->second.own=u;
         }
-        refresh.bind(1,u.alloc).bind(2,u.size).bind(3,st.st_ino).run();
+        refresh.bind(1,u.alloc).bind(2,u.size)
+               .bind(3,static_cast<ID>(st.st_dev)).bind(4,static_cast<ID>(st.st_ino)).run();
         return;
     }
     if (old.id) {
@@ -488,7 +568,7 @@ void Index::reconcile(ID parent, int fd, const string& name) {
     }
     if (!exists) return;
     if (!S_ISDIR(st.st_mode)) { add_file(parent,name,st); return; }
-    auto known=by_ino.find(st.st_ino);
+    auto known=by_ino.find(key);
     if (known!=by_ino.end()) {
         ID id=known->second;
         if (id==1) throw Retry{"root reappeared below itself"};
@@ -532,21 +612,33 @@ void Index::process() {
         if (!fstat(dir.fd,&st)) sync_dir(id,st);
         else issue("stat changed parent",errno);
     }
+    // Promote checks after live name updates. An intervening write resets
+    // its timer. Re-resolve a current name instead of retaining stale paths.
+    InodeSet deferred;
+    const auto now=Clock::now();
+    while (!timers.empty() && timers.begin()->first<=now) {
+        auto check=timers.begin()->second;
+        timers.erase(timers.begin());
+        if (check.final) scheduled.erase(check.key);
+        else scheduled.at(check.key)=timers.emplace(now+1250ms,Check{check.key,true});
+        if (recheck.insert(check.key).second) deferred.insert(check.key);
+        ++allocation_checks;
+    }
     // A write followed by unlink of the same name can be coalesced to
     // ENOENT. Recover the new size through one surviving alias of each inode.
     if (!recheck.empty()) {
-        Stmt survivor(db,"SELECT parent,name FROM nodes WHERE ino=? AND kind<>1 LIMIT 1");
+        Stmt survivor(db,"SELECT parent,name FROM nodes WHERE dev=? AND ino=? AND kind<>1 LIMIT 1");
         auto affected=std::move(recheck);
         recheck.clear();
-        for (auto ino:affected) {
-            survivor.bind(1,ino);
+        for (auto key:affected) {
+            survivor.bind(1,static_cast<ID>(key.dev)).bind(2,static_cast<ID>(key.ino));
             if (survivor.step()) {
                 auto parent=survivor.num(0);
                 auto name=survivor.str(1);
                 survivor.reset();
                 Fd dir(open_dir(parent));
                 if (dir.fd<0) throw Retry{"alias parent unavailable"};
-                reconcile(parent,dir.fd,name);
+                reconcile(parent,dir.fd,name,deferred.count(key)!=0);
             } else survivor.reset();
         }
         if (!recheck.empty()) throw Retry{"alias changed while reconciling"};
@@ -560,11 +652,13 @@ void Index::process() {
 void Index::check_root() {
     Stat st{};
     if (lstat(opt.root.c_str(),&st) || !S_ISDIR(st.st_mode) ||
-        st.st_dev!=base.st_dev || st.st_ino!=base.st_ino)
+        st.st_dev!=base.st_dev || st.st_ino!=base.st_ino ||
+        !boundary.contains(AT_FDCWD,opt.root.c_str(),st))
         throw Retry{"root moved, replaced or unavailable"};
 }
 
 void Index::publish(const string& state, const string& reason) {
+    if (live && !live_api::pulse(db.writer)) system_error("publish writer heartbeat");
     fan.publish(db);
     db.put("state",state);
     db.put("reason",reason);
@@ -574,6 +668,10 @@ void Index::publish(const string& state, const string& reason) {
     db.put("overflows",to_string(overflows));
     db.put("skipped",to_string(skipped));
     db.put("events",to_string(events));
+    db.put("move_count",to_string(move_count));
+    db.put("move_total_ns",to_string(move_total_ns));
+    db.put("last_move_ns",to_string(last_move_ns));
+    db.put("allocation_checks",to_string(allocation_checks));
     db.put("watches",to_string(state=="stopped" ? 0 : watches.size()));
     last_pulse=Clock::now();
 }
@@ -598,9 +696,9 @@ void Index::flush(bool rebuilt) {
 
 void Index::rebuild(const string& reason) {
     auto start=Clock::now();
-    cache.reset();
+    cache.reenable();
     dirs.clear(); by_ino.clear(); shared.clear(); watches.clear(); pending.clear();
-    dirty.clear(); ignored.clear(); recheck.clear(); problem.clear();
+    dirty.clear(); ignored.clear(); recheck.clear(); scheduled.clear(); timers.clear(); problem.clear();
     next_id=entries=errors=skipped=0;
     exhausted=false;
     rebuilding=true;
@@ -611,6 +709,7 @@ void Index::rebuild(const string& reason) {
     if (root.fd<0 && live && (errno==ENOENT || errno==ENOTDIR || errno==ELOOP))
         throw Retry{"waiting for root to reappear"};
     if (root.fd<0 || fstat(root.fd,&base)) system_error("open root");
+    if (!boundary.reset(root.fd,base)) issue("probe root mount ID",errno);
     if (live) {
         fan.start(root.fd,opt.fanotify);
         notify.reset();
@@ -641,17 +740,18 @@ void Index::rebuild(const string& reason) {
     flush(true);
     // Bound the steady-state WAL after a full traversal. A slow external
     // reader can keep old pages alive; normal incremental commits still work.
-    db.exec("PRAGMA wal_checkpoint(PASSIVE)");
+    checkpoint();
 }
 
 void Index::loop() {
     Clock::time_point deadline{};
     while (!stopping && !reload_index) {
+        service.tick();
         auto now=Clock::now();
         if (opt.rescan_sec && now-last_scan>=std::chrono::seconds(opt.rescan_sec)) return;
         bool queued=!pending.empty() || !ignored.empty() || !recheck.empty();
         if (queued && deadline==Clock::time_point{}) deadline=now+std::chrono::milliseconds(opt.batch_ms);
-        if (queued && now>=deadline) {
+        if ((queued && now>=deadline) || (!timers.empty() && now>=timers.begin()->first)) {
             check_root();
             db.exec("BEGIN IMMEDIATE");
             process();
@@ -661,31 +761,45 @@ void Index::loop() {
         }
         if (now-last_pulse>=5s) {
             check_root();
-            db.put("heartbeat",to_string(now_ms()/1000));
-            timeline_pulse(db);
-            if (!errors) { cache.pause(); cache.sync(opt,dirs,dirty,generation); }
+            if (!live_api::pulse(db.writer)) system_error("refresh writer heartbeat");
+            cache.heartbeat();
+            if (opt.sample_idle) timeline_pulse(db);
+            if (checkpoint_pending) checkpoint();
             last_pulse=Clock::now();
         }
-        int timeout=500;
+        int timeout=service.timeout();
         if (queued) timeout=std::clamp<int64_t>(
-            std::chrono::duration_cast<std::chrono::milliseconds>(deadline-now).count()+1,1,500);
+            std::chrono::duration_cast<std::chrono::milliseconds>(deadline-now).count()+1,1,timeout);
+        if (!timers.empty()) timeout=std::clamp<int64_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(timers.begin()->first-now).count()+1,1,timeout);
         pollfd fds[]={{notify.fd,POLLIN,0},{fan.fd(),POLLIN,0}};
         int r=poll(fds,2,timeout);
         if (r<0 && errno!=EINTR) system_error("poll");
         if (r>0) {
-            if (fds[0].revents&(POLLERR|POLLHUP|POLLNVAL)) throw Retry{"watch stream lost"};
+            if (fds[0].revents&(POLLERR|POLLHUP|POLLNVAL)) throw Retry{"watch stream lost",true};
             if ((fds[0].revents&POLLIN) || fds[1].revents) drain();
         }
     }
 }
 int Index::run() {
     string reason="startup";
+    int delay_ms=100;
+    if (live) sqlite3_progress_handler(db.handle,100000,[](void* context){
+        static_cast<Service*>(context)->tick();
+        return 0;
+    },&service);
+    struct Unregister {
+        sqlite3* handle;
+        ~Unregister() { sqlite3_progress_handler(handle,0,nullptr,nullptr); }
+    } callback{db.handle};
     while (!stopping) {
         try {
             reload_index=0;
             rebuild(reason);
             if (!live) return errors ? 2 : 0;
+            service.ready(errors!=0);
             loop();
+            delay_ms=100;
             reason=reload_index ? "requested rescan" : "periodic reconciliation";
         } catch (const Interrupted&) {
             db.rollback();
@@ -699,9 +813,22 @@ int Index::run() {
             db.exec("BEGIN IMMEDIATE");
             publish("repairing",reason);
             db.exec("COMMIT");
-            poll(nullptr,0,reason=="waiting for root to reappear" ? 1000 : 100);
+            // Repeated loss during the walk or just after publishing can
+            // otherwise keep the disk busy with uninterrupted full rebuilds.
+            // A completed generation breaks the streak for unrelated rename
+            // races. Keep the longer delay for repeated stream overflows.
+            if (!rebuilding && (!e.loss || Clock::now()-last_scan>=5s)) delay_ms=100;
+            if (reason=="waiting for root to reappear") delay_ms=std::max(1000,delay_ms);
+            auto until=Clock::now()+std::chrono::milliseconds(delay_ms);
+            while (!stopping && !reload_index && Clock::now()<until) {
+                service.tick();
+                auto remaining=std::chrono::duration_cast<std::chrono::milliseconds>(until-Clock::now());
+                poll(nullptr,0,std::clamp<int64_t>(remaining.count(),1,service.timeout()));
+            }
+            delay_ms=std::min(5000,delay_ms*2);
         }
     }
+    service.stop();
     cache.reset();
     db.exec("BEGIN IMMEDIATE");
     fan.start(-1,false);

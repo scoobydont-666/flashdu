@@ -34,7 +34,7 @@ string directory_metrics(DB& db,const Options& opt) {
     Stmt child(db,"SELECT id FROM nodes WHERE parent=? AND name=? AND kind=1");
     Stmt total(db,"SELECT alloc FROM nodes WHERE id=?");
     for (const auto& arg:opt.paths) {
-        auto path=std::filesystem::absolute(arg).lexically_normal().native();
+        auto path=query_path(arg,root);
         while (path.size()>1 && path.back()=='/') path.pop_back();
         if (!seen.insert(path).second) continue;
         if (root!="/" && path!=root && path.compare(0,root.size()+1,root+"/"))
@@ -66,7 +66,7 @@ int observe(DB& db,const Options& opt) {
     bool present=row.step() && val("generation")>0;
     bool ready=state=="ready" && present && !val("errors");
     string forecast="{}";
-    if (present && db.get("timeline_version")=="1") forecast=timeline_forecast_json(db,opt.since_ms);
+    if (present && !db.get("timeline_version").empty()) forecast=timeline_forecast_json(db,opt.since_ms);
     Stmt f(db,"SELECT json_extract(?1,'$.available_bytes'),json_extract(?1,'$.total_bytes'),"
               "json_extract(?1,'$.eta_seconds'),json_extract(?1,'$.root_bytes_per_second'),"
               "json_extract(?1,'$.filesystem_bytes_per_second'),json_extract(?1,'$.to_ms'),"
@@ -88,7 +88,7 @@ int observe(DB& db,const Options& opt) {
         auto nullable=[&](int col){ return f.str(col).empty()?string("null"):f.str(col); };
         out="{\"schema\":\"flashdu/v1\",\"node\":"+json_string(node)+",\"at_ms\":"+to_string(now)+
             ",\"state\":"+json_string(state)+",\"generation\":"+to_string(val("generation"))+
-            ",\"heartbeat\":"+to_string(val("heartbeat"))+",\"errors\":"+to_string(val("errors"))+
+            ",\"heartbeat\":"+to_string(db.heartbeat)+",\"errors\":"+to_string(val("errors"))+
             ",\"allocated\":"+to_string(row.num(0))+",\"apparent\":"+to_string(row.num(1))+
             ",\"items\":"+to_string(row.num(2))+",\"available_bytes\":"+nullable(0)+
             ",\"total_bytes\":"+nullable(1)+",\"eta_seconds\":"+(ready?nullable(2):"null")+"}\n";
@@ -96,7 +96,7 @@ int observe(DB& db,const Options& opt) {
         if (opt.json) throw std::runtime_error("metrics emits Prometheus text, use report for JSON");
         out=metric("ready","Live watcher with a complete index.",ready?"1":"0")
             +metric("export_timestamp_seconds","Wall clock at export.",to_string(now/1000))
-            +metric("heartbeat_timestamp_seconds","Most recent heartbeat.",to_string(val("heartbeat")))
+            +metric("heartbeat_timestamp_seconds","Most recent heartbeat.",to_string(db.heartbeat))
             +metric("generation","Committed index generation.",to_string(val("generation")))
             +metric("watches","Installed directory watches.",to_string(val("watches")))
             +metric("coverage_errors","Detected scan or watch errors.",to_string(val("errors")))

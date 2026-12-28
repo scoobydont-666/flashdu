@@ -83,6 +83,44 @@ Probe bpf_probe() {
 }
 } // namespace
 
+bool MountBoundary::reset(int root_fd, const struct stat& st) {
+    device = st.st_dev;
+    known = false;
+#ifdef STATX_MNT_ID
+    struct statx sx{};
+    if (statx(root_fd, "", AT_EMPTY_PATH, STATX_MNT_ID, &sx) == 0) {
+        known = (sx.stx_mask & STATX_MNT_ID) != 0;
+        mount_id = sx.stx_mnt_id;
+    } else if (errno != ENOSYS && errno != EINVAL) {
+        return false;
+    }
+#else
+    (void)root_fd;
+#endif
+    return true;
+}
+
+bool MountBoundary::contains(int fd, const char* name, const struct stat& st) const {
+#ifdef STATX_MNT_ID
+    if (known) {
+        struct statx sx{};
+        int flags = *name ? AT_SYMLINK_NOFOLLOW | AT_NO_AUTOMOUNT : AT_EMPTY_PATH;
+        if (statx(fd, name, flags, STATX_MNT_ID, &sx)) return false;
+        if (!(sx.stx_mask & STATX_MNT_ID)) {
+            errno = EOPNOTSUPP;
+            return false;
+        }
+        errno = 0;
+        return sx.stx_mnt_id == mount_id;
+    }
+#else
+    (void)fd;
+    (void)name;
+#endif
+    errno = 0;
+    return !S_ISDIR(st.st_mode) || st.st_dev == device;
+}
+
 int kernel_command(const Options& opt) {
     if (opt.paths.size() > 1) throw std::runtime_error("kernel accepts at most one directory");
     const char* path = opt.paths.empty() ? "." : opt.paths.front().c_str();
@@ -128,17 +166,11 @@ bool FanJournal::disable(int err) {
 void FanJournal::start(int root_fd, bool enabled) {
     close_group();
     if (!enabled || disabled) return;
-    struct stat st{};
-    if (fstat(root_fd, &st)) {
-        disable(errno);
-        return;
-    }
-    device = st.st_dev;
     auto result = mount_group(root_fd, group);
     if (result.err) disable(result.err);
 }
 
-bool FanJournal::drain(DB& db, std::unordered_set<ino_t>& recheck) {
+bool FanJournal::drain(DB& db, InodeSet& recheck) {
     if (group < 0) return true;
     if (!lookup) lookup = std::make_unique<Stmt>(db,
         "SELECT 1 FROM nodes WHERE ino=? AND kind<>1 AND dev=? LIMIT 1");
@@ -148,7 +180,7 @@ bool FanJournal::drain(DB& db, std::unordered_set<ino_t>& recheck) {
     using Record = fanotify_event_metadata;
     constexpr size_t count = 64;
     unsigned char data[count * sizeof(Record)];
-    ino_t candidates[count];
+    InodeKey candidates[count];
     const auto self = getpid();
     for (int pass = 0; pass < 8; ++pass) {
         auto n = read(group, data, sizeof data);
@@ -183,19 +215,21 @@ bool FanJournal::drain(DB& db, std::unordered_set<ino_t>& recheck) {
                 failure = file.fd < 0 ? EIO : errno;
                 continue;
             }
-            if (S_ISREG(st.st_mode) && st.st_dev == device)
-                candidates[used++] = st.st_ino;
+            // The mount mark already scopes events. Resolve synthetic devices
+            // against the indexed identities rather than the root device.
+            if (S_ISREG(st.st_mode))
+                candidates[used++] = {st.st_dev, st.st_ino};
         }
         if (failure) return disable(failure);
         // Unrelated mount traffic must not trigger a transaction or publish
         // a generation. Resolve hints using only an already indexed identity.
         std::sort(candidates, candidates + used);
         for (size_t i = 0; i < used; ++i) {
-            auto ino = candidates[i];
-            if ((i && ino == candidates[i-1]) || recheck.count(ino)) continue;
-            bool indexed = lookup->bind(1, ino).bind(2, device).step();
+            auto key = candidates[i];
+            if ((i && key == candidates[i-1]) || recheck.count(key)) continue;
+            bool indexed = lookup->bind(1, key.ino).bind(2, key.dev).step();
             lookup->reset();
-            if (indexed && recheck.insert(ino).second) ++hits;
+            if (indexed && recheck.insert(key).second) ++hits;
         }
     }
     return true;

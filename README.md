@@ -47,14 +47,25 @@ Leave the watcher running. From another terminal in the checkout, wait for
 ```
 
 Press Ctrl+C to stop the watcher. To keep it running at login, use the
-[systemd guide](docs/operations.md). For an amd64 Debian package run
+[systemd guide](docs/operations.md). For a native amd64 or arm64 Debian package run
 `packaging/build-deb.sh build/dist`. To test a different root, supply a
 separate `--db` to the watcher and queries. A one-time `scan` creates an
 offline snapshot.
 
 ## Measurements
 
-**1.433 ms for a million-file tree** on the measured Linux host. Each timing
+The [workload suite](bench/README.md) times eight query patterns including
+depth-eight lookups, long names, full listings and a hard-link-heavy tree.
+It measures idle writes and CPU during churn, checks every answer and reports
+p50, p95, p99 and bootstrap confidence intervals. Run it on your target volume.
+
+```sh
+python3 bench/workloads.py --samples 50 --runs 3 --tmpdir . > workloads.json
+```
+
+### Historical 1.1.0 baseline
+
+**1.433 ms for a million-file tree** on the original Linux host with 1.1.0. Each timing
 includes launching the CLI and reading the result. The first walk is a separate
 cost. These are warm allocated-space summaries of the whole tree.
 
@@ -111,14 +122,14 @@ a trend. Fleet collection is opt-in.
 
 ### What to expect
 
-Flashdu stays on one filesystem per index and treats symlinks as leaves.
+Flashdu stays on one mount per index and treats symlinks as leaves.
 Each subtree counts a hard-linked file once. Two sibling totals can share
 a file, so adding them can overstate their parent's size. Snapshots,
 reflinks and open deleted files can affect free space independently.
 
 A normal change usually appears within one batch plus I/O time. A heavy
 import, watch exhaustion or a full rebuild can take longer. Inspect
-`flashdu status --json` before automating decisions. See [accuracy and
+`flashdu status --json` before automating decisions. Use `--sample-idle` to persist capacity observations during quiet periods. See [accuracy and
 operating limits](docs/operations.md#accuracy-and-operating-limits) and
 [the review findings](docs/review.md).
 

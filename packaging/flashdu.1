@@ -1,4 +1,4 @@
-.TH FLASHDU 1 "December 2026" "Flashdu 1.1.0"
+.TH FLASHDU 1 "December 2026" "Flashdu 1.1.1"
 .SH NAME
 flashdu \- read indexed disk usage and follow Linux filesystem changes
 .SH SYNOPSIS
@@ -49,13 +49,13 @@ Count apparent bytes of regular files and symlinks. Ignore directory lengths.
 Show logical size in the selected units.
 .TP
 .B -B, --block-size N
-Round up to units of N bytes. Default is 1024. Use -B1 for allocated bytes.
+Round up to units of N bytes. Default is 1024. Use -B1 for allocated bytes. K and KiB are binary, KB is decimal. Prefixes through E are accepted.
 .TP
 .B -k, -m
 Select KiB or MiB.
 .TP
 .B -x, --one-file-system
-Always enabled. Skip descendants with a different device ID.
+Always enabled. Skip other mounts. Fall back to directory device boundaries on older kernels.
 .TP
 .B -0, --null
 Use raw paths and NUL terminators.
@@ -68,6 +68,9 @@ Show both allocated and apparent bytes, item counts and types in JSON.
 .TP
 .B --require-live
 Reject a local index without a ready watcher.
+.TP
+.B --sample-idle
+For watch, also persist capacity samples during quiet periods. The default keeps idle heartbeats in kernel locks.
 .TP
 .B --fanotify
 For watch, request mount write hints in addition to inotify. Check status for activation.
@@ -110,7 +113,9 @@ The database defaults to $XDG_CACHE_HOME/flashdu/index.db or
 $HOME/.cache/flashdu/index.db. Override it with FLASHDU_DB or --db.
 Keep the database and its sidecars in a private local directory.
 .SH EXIT STATUS
-Zero indicates success. Cached snapshots can be read offline with a warning.
+Status returns 0 for ready, 1 for errors, 2 for degraded and 3 for offline,
+stale, scanning, stopped or repairing. Ordinary queries can read cached
+snapshots offline with a warning. Use --require-live for live coverage.
 Use status --json to check for state ready before relying on live coverage.
 Errors return a nonzero status. A scan with coverage errors returns 2.
 .SH LIMITS

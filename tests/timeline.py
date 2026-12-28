@@ -134,7 +134,7 @@ class Timeline(unittest.TestCase):
         self.db.chmod(0o600)
         self.assertIn(b"timeline", self.cli("history", ok=False).stderr)
         self.cli("scan", self.root)
-        self.assertEqual(self.rows("status")["generation"], 14)
+        self.assertEqual(json.loads(self.cli("status","--json",ok=False).stdout)["generation"], 14)
         initial = self.rows("history")
         self.assertEqual(len(initial), 1)
         self.assertEqual(initial[0]["path"], str(self.root))
@@ -153,7 +153,7 @@ class Timeline(unittest.TestCase):
         self.assertEqual(bytes.fromhex(row["path_hex"]), os.fsencode(raw))
         with closing(sqlite3.connect(self.db)) as conn:
             self.assertEqual(conn.execute("SELECT count(*) FROM tl_dirs").fetchone()[0], 3)
-            conn.execute("INSERT INTO tl_dirs VALUES(99,99,99,'old',1,2,10,10,1)")
+            conn.execute("INSERT INTO tl_dirs VALUES(99,99,99,'old',1,2,10,10,1,99)")
             conn.execute("INSERT INTO tl_space VALUES(1,99,99,99,100,80,20,1)")
             conn.execute("UPDATE meta SET v='0' WHERE k='tl_pruned_ms'")
             conn.commit()

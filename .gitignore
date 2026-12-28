@@ -51,3 +51,9 @@ core.[0-9]*
 *.swp
 *~
 .DS_Store
+
+# Verification artifacts are generated during CI or benchmark runs.
+/results/**/*.log
+/results/**/*.sha256
+/workloads.json
+/smoke.json

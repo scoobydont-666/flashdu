@@ -28,7 +28,7 @@ class KernelTest(unittest.TestCase):
 
     def result(self, *args):
         r = subprocess.run(self.command + list(args), capture_output=True, timeout=5)
-        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(r.returncode, (0,3) if args[0]=="status" else (0,), r.stderr)
         return json.loads(r.stdout)
 
     def test_probe(self):

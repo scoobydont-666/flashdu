@@ -80,7 +80,7 @@ int open_path(int dir, const string& name) {
     struct open_how how{};
     how.flags = O_PATH | O_CLOEXEC;
     how.resolve = RESOLVE_NO_SYMLINKS;
-    if (dir!=AT_FDCWD) how.resolve |= RESOLVE_BENEATH;
+    if (dir!=AT_FDCWD) how.resolve |= RESOLVE_BENEATH | RESOLVE_NO_XDEV;
     else how.flags |= O_DIRECTORY;
     return int(syscall(SYS_openat2,dir,name.c_str(),&how,sizeof how));
 }

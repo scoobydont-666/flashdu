@@ -56,16 +56,14 @@ void expire(DB& db, I when) {
     db.put("tl_pruned_ms",to_string(when));
 }
 
-void sample(DB& db, I when, bool force) {
-    Stmt latest(db,"SELECT at_ms FROM tl_space ORDER BY at_ms DESC LIMIT 1");
-    if (latest.step()) {
-        auto previous=latest.num(0);
-        if (!force && when-previous<minute) return;
-        when=std::max(when,previous+1);
-    }
-    latest.reset();
+struct Reading {
+    I at,dev,ino,fsid,total,available,root;
+    bool valid;
+};
+
+Reading volume(DB& db,I when) {
     Stmt root(db,"SELECT dev,ino,alloc FROM nodes WHERE id=1");
-    if (!root.step()) return;
+    if (!root.step()) return {};
     I dev=root.num(0), ino=root.num(1), allocated=root.num(2);
     root.reset();
     struct statvfs space{};
@@ -78,19 +76,31 @@ void sample(DB& db, I when, bool force) {
     if (fd>=0) close(fd);
     // f_bavail is what an unprivileged process can consume, excluding the
     // reserved blocks that f_bfree also counts.
+    return {when,dev,ino,I(space.f_fsid),
+            valid ? I(space.f_blocks*space.f_frsize) : 0,
+            valid ? I(space.f_bavail*space.f_frsize) : 0,allocated,valid};
+}
+
+void sample(DB& db, I when, bool force) {
+    Stmt latest(db,"SELECT at_ms FROM tl_space ORDER BY at_ms DESC LIMIT 1");
+    if (latest.step()) {
+        auto previous=latest.num(0);
+        if (!force && when-previous<minute) return;
+        when=std::max(when,previous+1);
+    }
+    latest.reset();
+    auto r=volume(db,when);
     Stmt(db,"INSERT INTO tl_space(at_ms,dev,ino,fsid,total_bytes,available_bytes,"
             "root_allocated,valid) VALUES(?,?,?,?,?,?,?,?)")
-        .bind(1,when).bind(2,dev).bind(3,ino).bind(4,I(space.f_fsid))
-        .bind(5,valid ? I(space.f_blocks*space.f_frsize) : 0)
-        .bind(6,valid ? I(space.f_bavail*space.f_frsize) : 0)
-        .bind(7,allocated).bind(8,valid).run();
+        .bind(1,r.at).bind(2,r.dev).bind(3,r.ino).bind(4,r.fsid)
+        .bind(5,r.total).bind(6,r.available).bind(7,r.root).bind(8,r.valid).run();
     if (when-metadata(db,"tl_pruned_ms")>=minute) expire(db,when);
 }
 } // namespace
 
 void timeline_schema(DB& db) {
     string version=db.get("timeline_version");
-    if (!version.empty() && version!="1")
+    if (!version.empty() && version!="1" && version!="2")
         throw std::runtime_error("unsupported timeline schema");
     db.exec(R"SQL(
         CREATE TABLE IF NOT EXISTS tl_dirs(
@@ -109,7 +119,12 @@ void timeline_schema(DB& db) {
         CREATE TEMP TABLE IF NOT EXISTS tl_changed(
             dev INTEGER,ino INTEGER,node INTEGER,PRIMARY KEY(dev,ino)) WITHOUT ROWID;
     )SQL");
-    db.put("timeline_version","1");
+    if (version!="2") {
+        // Earlier indexes admitted only directory edges on the root device.
+        db.exec("ALTER TABLE tl_dirs ADD COLUMN parent_dev INTEGER NOT NULL DEFAULT 0;"
+                "UPDATE tl_dirs SET parent_dev=dev WHERE parent<>0;");
+    }
+    db.put("timeline_version","2");
     install_capture(db);
 }
 
@@ -141,12 +156,12 @@ void timeline_record(DB& db, bool rebuilt) {
             LEFT JOIN nodes n ON n.id=c.node
             LEFT JOIN nodes p ON p.id=n.parent
             WHERE d.dev=c.dev AND d.ino=c.ino AND d.until_ms=9223372036854775807
-              AND (n.id IS NULL OR d.parent<>coalesce(p.ino,0) OR d.name<>n.name
+              AND (n.id IS NULL OR d.parent<>coalesce(p.ino,0) OR d.parent_dev<>coalesce(p.dev,0) OR d.name<>n.name
                    OR d.allocated<>n.alloc OR d.apparent<>n.size OR d.items<>n.items))
     )SQL").bind(1,when).run();
     Stmt(db,R"SQL(
-        INSERT INTO tl_dirs(dev,ino,parent,name,at_ms,until_ms,allocated,apparent,items)
-            SELECT n.dev,n.ino,coalesce(p.ino,0),n.name,?,9223372036854775807,n.alloc,n.size,n.items
+        INSERT INTO tl_dirs(dev,ino,parent,name,at_ms,until_ms,allocated,apparent,items,parent_dev)
+            SELECT n.dev,n.ino,coalesce(p.ino,0),n.name,?,9223372036854775807,n.alloc,n.size,n.items,coalesce(p.dev,0)
             FROM tl_changed c CROSS JOIN nodes n ON n.id=c.node
             LEFT JOIN nodes p ON p.id=n.parent
             WHERE NOT EXISTS (SELECT 1 FROM tl_dirs d WHERE d.dev=c.dev AND d.ino=c.ino
@@ -172,9 +187,12 @@ struct Scope {
     vector<string> parts{""};  // The root is a synthetic empty name.
     Scope(const string& base, const string& arg) {
         namespace fs=std::filesystem;
+        // Prefer the historical namespace for paths already under the root.
         auto p=fs::absolute(arg).lexically_normal();
         if (p!=p.root_path() && p.filename().empty()) p=p.parent_path();
         path=p.native();
+        if (base!="/" && path!=base && path.compare(0,base.size()+1,base+"/"))
+            path=query_path(arg,base);
         if (path==base) return;
         const auto prefix=base=="/" ? base : base+"/";
         if (path.compare(0,prefix.size(),prefix)!=0)
@@ -193,14 +211,16 @@ struct Dir {
 // with its parent's. A whole subtree moves when one ancestor edge changes.
 vector<Dir> resolve(DB& db,const Scope& scope,I start,I end) {
     vector<Dir> parents{{0,0,start,end}};
-    Stmt edge(db,"SELECT dev,ino,at_ms,until_ms,allocated,apparent,items FROM tl_dirs "
+    const bool composite=db.get("timeline_version")=="2";
+    Stmt edge(db,string("SELECT dev,ino,at_ms,until_ms,allocated,apparent,items,")+
+                 (composite?"parent_dev":"dev")+" FROM tl_dirs "
                  "WHERE parent=? AND name=? AND until_ms>? AND at_ms<? ORDER BY until_ms");
     for (size_t i=0;i<scope.parts.size();++i) {
         vector<Dir> rows;
         for (const auto& p:parents) {
             edge.bind(1,p.ino).bind(2,scope.parts[i]).bind(3,p.start).bind(4,p.end);
             while (edge.step()) {
-                if (i && edge.num(0)!=p.dev) continue;
+                if (i && edge.num(7)!=p.dev) continue;
                 Dir d{edge.num(0),edge.num(1),std::max(p.start,edge.num(2)),
                       std::min(p.end,edge.num(3)),edge.num(4),edge.num(5),edge.num(6)};
                 // Ancestor total changes alone don't change a descendant path.
@@ -277,8 +297,9 @@ void growth(DB& db,const Scope& scope,I from,I to,const Options& opt,Output& out
         auto parents=resolve(db,scope,at,at+1);
         if (parents.empty()) return;
         auto& p=parents.front();
+        string device=db.get("timeline_version")=="2" ? "parent_dev" : "dev";
         Stmt q(db,"SELECT dev,ino,name,allocated,apparent,items FROM tl_dirs "
-                  "WHERE parent=? AND dev=? AND name<>'' AND at_ms<=? AND until_ms>?");
+                  "WHERE parent=? AND "+device+"=? AND name<>'' AND at_ms<=? AND until_ms>?");
         q.bind(1,p.ino).bind(2,p.dev).bind(3,at).bind(4,at);
         while (q.step()) {
             auto& d=children[q.str(2)];
@@ -320,11 +341,6 @@ void growth(DB& db,const Scope& scope,I from,I to,const Options& opt,Output& out
                     " apparent\t"+state+"\t"+json_string(path));
     }
 }
-
-struct Reading {
-    I at,dev,ino,fsid,total,available,root;
-    bool valid;
-};
 
 // Regress cumulative bytes against elapsed seconds. Centering the inputs
 // avoids subtracting large products of Unix timestamps and disk capacities.
@@ -375,15 +391,14 @@ struct Forecast {
 
 Forecast project(DB& db,const Scope& scope,I since) {
     Forecast f;
-    if (db.get("timeline_version")!="1") { f.status="unavailable"; return f; }
+    if (db.get("timeline_version").empty()) { f.status="unavailable"; return f; }
     const I now=now_ms();
     Stmt q(db,"SELECT at_ms,dev,ino,fsid,total_bytes,available_bytes,root_allocated,valid "
               "FROM tl_space WHERE at_ms>=? ORDER BY at_ms");
     q.bind(1,since ? since : now-day);
     vector<Reading> data;
     bool reset=false;
-    while (q.step()) {
-        Reading r{q.num(0),q.num(1),q.num(2),q.num(3),q.num(4),q.num(5),q.num(6),q.num(7)!=0};
+    auto append=[&](Reading r) {
         if (!data.empty()) {
             auto& p=data.back();
             if (!p.valid || !r.valid || r.at-p.at>5*minute || p.dev!=r.dev ||
@@ -393,7 +408,13 @@ Forecast project(DB& db,const Scope& scope,I since) {
             }
         }
         data.push_back(r);
-    }
+    };
+    while (q.step())
+        append({q.num(0),q.num(1),q.num(2),q.num(3),q.num(4),q.num(5),q.num(6),q.num(7)!=0});
+    // The default watcher does not journal empty minutes. Refresh a live
+    // volume on demand, without manufacturing a series for the idle period.
+    if ((data.empty() || now-data.back().at>=minute) && since<=now && state_of(db)=="ready")
+        append(volume(db,now));
     if (data.empty()) return f;
     const auto& first=data.front();
     const auto& last=data.back();
@@ -449,7 +470,7 @@ std::string timeline_forecast_json(DB& db,int64_t since_ms) {
 }
 
 int timeline(DB& db,const Options& opt) {
-    if (db.get("timeline_version")!="1" || !metadata(db,"tl_floor_ms"))
+    if (db.get("timeline_version").empty() || !metadata(db,"tl_floor_ms"))
         throw std::runtime_error("no timeline yet, run watch or scan to start collecting history");
     auto root=db.get("root");
     vector<Scope> scopes;
