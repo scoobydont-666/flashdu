@@ -1,0 +1,8 @@
+* text=auto eol=lf
+*.cpp linguist-language=C++
+*.hpp linguist-language=C++
+*.svg text
+*.png binary
+*.deb binary
+results/** linguist-generated=true
+integrations/observability/grafana.json linguist-generated=true

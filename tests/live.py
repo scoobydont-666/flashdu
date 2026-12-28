@@ -68,7 +68,9 @@ class Live(unittest.TestCase):
                 time.sleep(0.025)
 
     def state(self, state="ready", after=None):
-        info = json.loads(self.cli("status", "--json").stdout)
+        r = subprocess.run([BINARY, "--db", self.db, "status", "--json"], capture_output=True, timeout=5)
+        self.assertEqual(r.returncode, 0 if state=="ready" else 3, r.stderr)
+        info = json.loads(r.stdout)
         self.assertEqual(info["state"], state, info)
         if after is not None:
             self.assertGreater(info["generation"], after)

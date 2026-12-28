@@ -14,7 +14,7 @@ import time
 import unittest
 
 BINARY = Path(os.environ.get("FLASHDU", Path(__file__).resolve().parents[1] / "flashdu")).resolve()
-SEED = 8120
+SEED = int(os.getenv("FLASHDU_CHURN_SEED", "8120"))
 
 
 def filesystem(root):
@@ -56,10 +56,12 @@ class Churn(unittest.TestCase):
         with self.log.open("wb") as log:
             self.proc = subprocess.Popen(self.cmd + ["watch", self.root, "--batch-ms", "20",
                                                     "--rescan-sec", "0"], stderr=log, stdout=log)
-        self.addCleanup(self.stop)
+        self.addCleanup(self.stop, self.proc)
         self.check_tree("initial scan")
 
-    def stop(self):
+    def stop(self, proc):
+        if proc is not self.proc:
+            return
         self.proc.terminate()
         try:
             self.proc.wait(timeout=5)
@@ -165,6 +167,14 @@ class Churn(unittest.TestCase):
                     (left / "deep" / name).unlink()
                 for task in pending:
                     task.result()
+                if os.getenv("FLASHDU_CHURN_CRASH") and i==SEED%24:
+                    self.proc.kill()
+                    self.assertEqual(self.proc.wait(5), -9)
+                    r = subprocess.run([*self.cmd, "status", "--json"], capture_output=True, timeout=5)
+                    self.assertEqual(r.returncode, 3, r.stderr)
+                    self.assertEqual(json.loads(r.stdout)["state"], "stale")
+                    (d / "offline").write_bytes(b"changed while stopped")
+                    self.start()
                 self.check_tree(f"seed {SEED}, batch {i}")
 
 

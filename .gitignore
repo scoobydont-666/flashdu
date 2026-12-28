@@ -4,3 +4,56 @@
 /*.deb
 __pycache__/
 *.pyc
+
+# Compiled objects, packaging and local build trees
+*.o
+*.d
+*.a
+*.so
+*.so.*
+*.ddeb
+*.buildinfo
+*.changes
+/dist/
+/cmake-build-*/
+/compile_commands.json
+*.profraw
+*.profdata
+*.gcno
+*.gcda
+perf.data*
+core
+core.[0-9]*
+
+# Private live state, reports, local embeddings and benchmark fixtures
+*.db
+*.db-*
+*.sqlite*
+*-wal
+*-journal
+*-shm
+*-live
+*.vec
+*.prom
+/flashdu-bench-*/
+/reports/
+/state/
+.env
+.env.*
+!.env.example
+
+# Local tooling
+.cache/
+.venv/
+.pytest_cache/
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+
+# Verification artifacts are generated during CI or benchmark runs.
+/results/**/*.log
+/results/**/*.sha256
+/workloads.json
+/smoke.json

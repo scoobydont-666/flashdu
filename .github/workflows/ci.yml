@@ -1,0 +1,104 @@
+name: CI
+
+"on":
+  pull_request:
+  push:
+    branches: ['**']
+  merge_group:
+    types: [checks_requested]
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  linux:
+    name: Linux / ${{ matrix.mode }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: amd64
+            runner: ubuntu-24.04
+          - mode: arm64
+            runner: ubuntu-24.04-arm
+          - mode: sanitizers
+            runner: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out the tested revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install build and test dependencies
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git log -1 --format='Testing %H'
+          packages=(build-essential gcc libssl-dev libsqlite3-dev python3 jq openssh-client e2fsprogs xfsprogs)
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y "${packages[@]}"
+          dpkg-query --show "${packages[@]}" g++ coreutils
+
+      - name: Compile native executables with warnings as errors
+        if: matrix.mode != 'sanitizers'
+        run: make CXX='g++ -Werror'
+
+      - name: Run release suites on ext4, XFS and OverlayFS, plus 50 churn seeds
+        if: matrix.mode == 'amd64'
+        run: .github/ci/filesystems.sh test
+
+      - name: Run ARM64 suites
+        if: matrix.mode == 'arm64'
+        run: make test
+
+      - name: Exercise both binaries with ASan, UBSan and LSan on all three filesystems
+        if: matrix.mode == 'sanitizers'
+        env:
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: .github/ci/filesystems.sh test-asan
+
+      - name: Check the workload harness without a shared-runner timing gate
+        if: matrix.mode == 'amd64'
+        run: |
+          python3 bench/workloads.py --files 256 --hardlinks 128 --samples 2 --tools none \
+            --batch-ms 20 --idle-sec 1 --churn-sec 1 | jq -e '.trials[0].moves.change_dir.n == 2'
+
+      - name: Verify native packages, versions, reproducibility and extracted binaries
+        if: matrix.mode != 'sanitizers'
+        run: .github/ci/package.sh
+
+      - name: Install, start, upgrade, verify watchdog and purge in this disposable VM
+        if: matrix.mode == 'amd64'
+        run: .github/ci/lifecycle.sh
+
+      - name: Save the exact tested Debian package for a version tag
+        if: matrix.mode != 'sanitizers' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: deb-${{ matrix.mode }}
+          path: build/dist/flashdu_*.deb
+          if-no-files-found: error
+          retention-days: 3
+
+  build:
+    name: Build and test
+    needs: linux
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every matrix entry
+        env:
+          RESULT: ${{ needs.linux.result }}
+        run: test "$RESULT" = success

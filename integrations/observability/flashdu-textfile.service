@@ -1,0 +1,27 @@
+[Unit]
+Description=Export Flashdu metrics for the node_exporter textfile collector
+After=flashdu-root.service
+
+[Service]
+Type=oneshot
+User=root
+Group=prometheus
+ExecStart=/usr/local/libexec/flashdu-textfile --db /var/lib/flashdu/root.db --directory /run/flashdu-textfile
+RuntimeDirectory=flashdu-textfile
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
+TimeoutStartSec=30
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+# SQLite may create WAL or shared-memory sidecars even for a read-only client.
+ReadWritePaths=/var/lib/flashdu
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictSUIDSGID=yes

@@ -1,0 +1,117 @@
+{
+  "environment": {
+    "kernel": "6.18.64",
+    "arch": "x86_64",
+    "python": "3.12.16",
+    "du": "du (GNU coreutils) 9.7",
+    "filesystem_block_bytes": 4096,
+    "filesystem_type": "ext2/ext3",
+    "du_counts_directory_sizes": false,
+    "apparent_du_adjustment": "none"
+  },
+  "workload": {
+    "files": 100000,
+    "files_per_leaf": 100,
+    "allocated_files": 6250,
+    "bytes_per_nonempty_file": 4096,
+    "batch_ms": 100,
+    "poll_sleep_ms": 10,
+    "query_method": "warm whole-process allocated root summary, alternating order",
+    "change_method": "4 KiB append start to apparent root summary observed via CLI",
+    "allocated_method": "alternating truncate and 64 KiB write start to allocated root summary observed via CLI, verified using st_blocks"
+  },
+  "initial": {
+    "start_to_ready_ms": 883.125,
+    "files_per_second": 113234,
+    "daemon": {
+      "rss_bytes": 16384000,
+      "peak_rss_bytes": 16384000
+    },
+    "storage": {
+      "files": {
+        "index.db": {
+          "logical_bytes": 4096,
+          "allocated_bytes": 4096
+        },
+        "index.db-shm": {
+          "logical_bytes": 32768,
+          "allocated_bytes": 32768
+        },
+        "index.db-wal": {
+          "logical_bytes": 9587272,
+          "allocated_bytes": 9588736
+        }
+      },
+      "logical_bytes": 9624136,
+      "allocated_bytes": 9625600
+    }
+  },
+  "warm_allocated_summary": {
+    "allocated_bytes": 29835264,
+    "apparent_bytes": 25600000,
+    "flashdu": {
+      "samples": 40,
+      "p50_ms": 1.296,
+      "p95_ms": 3.353,
+      "max_ms": 3.86
+    },
+    "du": {
+      "samples": 40,
+      "p50_ms": 201.295,
+      "p95_ms": 297.978,
+      "max_ms": 465.546
+    },
+    "median_speedup": 155.37
+  },
+  "append_to_visible": {
+    "samples": 25,
+    "p50_ms": 110.445,
+    "p95_ms": 199.337,
+    "max_ms": 206.336
+  },
+  "allocated_to_visible": {
+    "samples": 25,
+    "p50_ms": 107.837,
+    "p95_ms": 113.35,
+    "max_ms": 119.087
+  },
+  "burst_create": {
+    "files": 1000,
+    "start_to_visible_ms": 181.705,
+    "last_operation_to_visible_ms": 109.287
+  },
+  "burst_delete": {
+    "files": 1000,
+    "start_to_visible_ms": 152.093,
+    "last_operation_to_visible_ms": 130.049
+  },
+  "final": {
+    "daemon": {
+      "rss_bytes": 17117184,
+      "peak_rss_bytes": 17117184
+    },
+    "storage": {
+      "files": {
+        "index.db": {
+          "logical_bytes": 9486336,
+          "allocated_bytes": 9486336
+        },
+        "index.db-live": {
+          "logical_bytes": 397392,
+          "allocated_bytes": 401408
+        },
+        "index.db-shm": {
+          "logical_bytes": 32768,
+          "allocated_bytes": 32768
+        },
+        "index.db-wal": {
+          "logical_bytes": 9587272,
+          "allocated_bytes": 9588736
+        }
+      },
+      "logical_bytes": 19503768,
+      "allocated_bytes": 19509248
+    },
+    "gnu_du_parity": true
+  }
+}

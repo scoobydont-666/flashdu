@@ -71,7 +71,10 @@ class FlashduTest(unittest.TestCase):
                 time.sleep(0.04)
 
     def status(self):
-        info = json.loads(self.run_cli("status", "--json"))
+        r = subprocess.run(self.command("status", "--json"), capture_output=True, timeout=5)
+        self.assertIn(r.returncode, (0, 2, 3), r.stderr)
+        info = json.loads(r.stdout)
+        self.assertEqual(r.returncode, {"ready": 0, "degraded": 2}.get(info["state"], 3))
         self.assertEqual(info.get("root"), str(self.root))
         self.assertIn("state", info)
         return info["state"]

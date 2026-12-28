@@ -1,0 +1,21 @@
+name: Feature request
+description: Propose a query, workflow or improvement
+title: "[Idea] "
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What do you need to learn about your storage?
+      description: Describe the task and how you handle it today.
+    validations:
+      required: true
+  - type: textarea
+    id: example
+    attributes:
+      label: Example command and result
+      description: Use invented filenames and hostnames.
+  - type: textarea
+    id: tradeoffs
+    attributes:
+      label: What would make it useful?
+      description: Include scale, acceptable lag, CPU or memory budget and privacy requirements if known.

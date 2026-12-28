@@ -1,6 +1,8 @@
 #include "common.hpp"
 #include "sqlite_api.hpp"
 #include <chrono>
+#include <fcntl.h>
+#include <unistd.h>
 
 int64_t now_ms() {
     using namespace std::chrono;
@@ -16,8 +18,9 @@ DB::DB(const std::string& file, bool readonly) {
         throw std::runtime_error(file + ": " + reason + (readonly ? " (start flashdu watch first)" : ""));
     }
     sqlite3_busy_timeout(handle, 2500);
+    if (readonly && file!=":memory:") probe=open(file.c_str(),O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK);
 }
-DB::~DB() { sqlite3_close_v2(handle); }
+DB::~DB() { prepared.clear(); sqlite3_close_v2(handle); if (probe>=0) close(probe); }
 void DB::fail(const std::string& context) const {
     throw std::runtime_error(context + ": " + sqlite3_errmsg(handle));
 }
@@ -25,12 +28,20 @@ void DB::exec(const std::string& sql) {
     if (sqlite3_exec(handle, sql.c_str(), nullptr, nullptr, nullptr) != SQLITE_OK) fail("SQL");
 }
 int64_t DB::rowid() const { return sqlite3_last_insert_rowid(handle); }
+Stmt& DB::cached(const std::string& sql) {
+    auto& statement = prepared[sql];
+    if (!statement) statement = std::make_unique<Stmt>(*this,sql);
+    return *statement;
+}
 std::string DB::get(const std::string& key) {
-    Stmt s(*this, "SELECT v FROM meta WHERE k=?");
-    return s.bind(1,key).step() ? s.str(0) : "";
+    auto& s = cached("SELECT v FROM meta WHERE k=?");
+    auto value = s.bind(1,key).step() ? s.str(0) : "";
+    s.reset();
+    return value;
 }
 void DB::put(const std::string& key, const std::string& value) {
-    Stmt(*this,"INSERT OR REPLACE INTO meta VALUES(?,?)").bind(1,key).bind(2,value).run();
+    cached("INSERT INTO meta VALUES(?,?) ON CONFLICT(k) DO UPDATE "
+           "SET v=excluded.v WHERE v<>excluded.v").bind(1,key).bind(2,value).run();
 }
 
 Stmt::Stmt(DB& db_, const std::string& sql) : db(db_) {

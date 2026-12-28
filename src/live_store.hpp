@@ -40,7 +40,8 @@ class LiveStore {
             Header existing{};
             if (file.fd<0 || !live_api::private_file(file.fd,st)
                 || pread(file.fd,&existing,sizeof existing,0)!=sizeof existing
-                || existing.magic!=live_api::Magic || existing.dev!=db.st_dev
+                || (existing.magic!=live_api::Magic && existing.magic!=live_api::LegacyMagic)
+                || existing.dev!=db.st_dev
                 || existing.ino!=db.st_ino) return false;
         }
         if (file.fd<0 || opt.root.size()>=sizeof header.root) return false;
@@ -76,6 +77,10 @@ public:
         table.clear();
         occupied=0;
         erased.clear();
+    }
+    void reenable() { reset(); disabled=false; }
+    void heartbeat() {
+        if (file.fd>=0 && !live_api::pulse(file.fd)) disable();
     }
     void forget(Directory& d) {
         if (!table.empty() && d.slot!=SIZE_MAX) {
@@ -118,11 +123,11 @@ public:
             }
         }
         erased.clear();
-        header.time=time(nullptr);
+        header.time=live_api::monotonic_sec();
         header.slots=table.size();
         header.generation=generation;
         auto u=dirs.at(1).total;
         header.total={u.alloc,u.size,u.items};
-        if (!write_at(&header,sizeof header,0) || !lock(F_WRLCK,0) || !lock(F_UNLCK,1)) disable();
+        if (!write_at(&header,sizeof header,0) || !live_api::pulse(file.fd) || !lock(F_WRLCK,0) || !lock(F_UNLCK,1)) disable();
     }
 };

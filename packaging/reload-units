@@ -1,0 +1,13 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Shared postinst and postrm. Do not start a watcher without operator intent.
+set -eu
+case "$1" in configure|remove|purge|abort-upgrade) ;; *) exit 0 ;; esac
+[ -z "${DPKG_ROOT:-}" ] || exit 0
+if [ "$1" = purge ]; then
+    deb-systemd-helper purge flashdu-root.service
+    deb-systemd-helper --user purge flashdu.service
+fi
+[ -d /run/systemd/system ] || exit 0
+systemctl daemon-reload
+deb-systemd-invoke --user daemon-reload

@@ -59,7 +59,9 @@ class Bootstrap(unittest.TestCase):
                     proc.send_signal(signal.SIGCONT)
                 deadline = time.monotonic() + 10
                 while True:
-                    status = json.loads(subprocess.check_output(command + ["status", "--json"], timeout=5))
+                    r = subprocess.run(command + ["status", "--json"], capture_output=True, timeout=5)
+                    self.assertIn(r.returncode, (0,3), r.stderr)
+                    status = json.loads(r.stdout)
                     if status["state"] == "ready":
                         break
                     self.assertIsNone(proc.poll())
