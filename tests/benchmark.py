@@ -31,16 +31,22 @@ class BenchmarkAdapters(unittest.TestCase):
             with self.subTest(output=output):
                 self.assertIsNone(workloads.competitor_bytes(output, self.root))
 
+    def test_dua_second_operand_must_be_empty(self):
+        row = b"4096 b /fixture/test tree"
+        self.assertEqual(workloads.competitor_bytes(row+b"\n 0 b /dev/null", self.root, "dua"), 4096)
+        for unexpected in (b"4096 b /dev/null", b"0 b /other", row):
+            self.assertIsNone(workloads.competitor_bytes(row+b"\n"+unexpected, self.root, "dua"))
+
     def test_explicit_tools_and_raw_flags(self):
         def fake(cmd):
             if cmd[1] == "--version":
                 return 0, b"test version"
-            return 1, b"4096 b /fixture/test tree" if cmd[0] == "dua" else b"4096 test tree"
+            return 1, b"0 b /dev/null\n4096 b /fixture/test tree" if cmd[0] == "dua" else b"4096 test tree"
 
         with patch.object(workloads.shutil, "which", side_effect=lambda name: name), \
                 patch.object(workloads, "run", side_effect=fake):
             commands, _ = workloads.optional_tools(["dua", "gdu"], self.root, required=True)
-        self.assertEqual(commands["dua"], ["dua", "--format", "bytes", "aggregate", "--no-total", self.root])
+        self.assertEqual(commands["dua"], ["dua", "--format", "bytes", "aggregate", "--no-total", self.root, "/dev/null"])
         self.assertEqual(commands["gdu"], ["gdu", "-n", "-c", "-p", "-s", "--no-prefix", self.root])
 
     def test_unsupported_tools_fail_only_when_required(self):

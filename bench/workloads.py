@@ -195,12 +195,16 @@ def optional_tools(names, path, required=False):
             continue
         details[name] = {"status": "unsupported options", "version": version[:1]}
         for flags in TOOLS[name]:
+            # dua expands a lone directory into its immediate children.
+            # A zero-block second operand keeps the root as a single input.
             cmd = [exe, *flags, path]
+            if name == "dua":
+                cmd.append(os.devnull)
             try:
                 _, output = run(cmd)
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
                 continue
-            if required and name in ("dua", "gdu") and competitor_bytes(output, path) is None:
+            if required and name in ("dua", "gdu") and competitor_bytes(output, path, name) is None:
                 details[name]["status"] = "unsupported byte summary"
                 continue
             commands[name] = cmd
@@ -213,9 +217,11 @@ def optional_tools(names, path, required=False):
     return commands, details
 
 
-def competitor_bytes(output, path):
+def competitor_bytes(output, path, tool=None):
     """Accept one byte count for exactly the requested path or its basename."""
     rows = output.splitlines()
+    if tool == "dua" and len(rows) == 2:
+        rows = [row for row in rows if not re.fullmatch(rb"[ \t]*0[ \t]*[bB]?[ \t]+/dev/null", row)]
     if len(rows) != 1:
         return None
     # dua prints an explicit lowercase b. gdu may print just the leaf name.
@@ -262,7 +268,7 @@ def scenario(args, rng, path, command, name, totals=None):
                 ms, out = run(cmds[tool])
                 timings[tool].append(ms)
                 if tool in others:
-                    number = competitor_bytes(out, path)
+                    number = competitor_bytes(out, path, tool)
                     if number is None and args.require_tools and tool in ("dua", "gdu"):
                         raise RuntimeError(f"unsupported byte summary from {tool} on {name}, sample {sample}")
                     if number != expected[0][0]:

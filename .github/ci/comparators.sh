@@ -24,5 +24,5 @@ fetch https://github.com/dundee/gdu/releases/download/v6.0.0/gdu_linux_amd64_sta
     c0de68a7f58f69216804d46c3bc24c22a630e770e33081c833cb3a13a6e29d93 gdu
 mkdir example
 printf 'example\n' >example/file
-./dua --format bytes aggregate --no-total "$PWD/example"
+./dua --format bytes aggregate --no-total "$PWD/example" /dev/null
 ./gdu -n -c -p -s --no-prefix "$PWD/example"

@@ -45,7 +45,10 @@ python3 bench/workloads.py --tools dua,gdu --require-tools --runs 3 --samples 10
 fixture before building the full tree. Missing tools, unsupported commands,
 a GNU du alias named `gdu`, or unusable byte output from `dua` or `gdu`
 fail the run. The preferred commands are `dua --format bytes aggregate
---no-total PATH` and `gdu -n -c -p -s --no-prefix PATH`. The parser accepts
+--no-total PATH /dev/null` and `gdu -n -c -p -s --no-prefix PATH`.
+A single directory argument causes dua to list its children. The second
+operand keeps the requested root intact. Its lookup is included in the
+timing and only a zero-byte `/dev/null` row is discarded. The parser accepts
 one integer with an optional `b` or `B`, followed by the exact path or its
 basename. Tools can legitimately count directory allocation differently.
 A numeric mismatch still yields timing data marked `different accounting`
