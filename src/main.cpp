@@ -57,7 +57,8 @@ constexpr const char* help = "flashdu " FLASHDU_VERSION R"(   Fast indexed disk 
       --require-live       reject a non-ready local index
       --max-age N          fleet report freshness in seconds (default 120)
       --sample-idle        persist capacity samples even without changes
-      --fanotify           supplement inotify with mount-level hints if permitted
+      --fanotify           add mount-level write hints if permitted
+      --fanotify-fs        try one filesystem mark instead of per-directory watches
       --help, --version
 
 Use a separate database for each root. watch runs in the foreground for systemd.
@@ -118,12 +119,13 @@ Options parse(int argc, char** argv) {
     Options o;
     bool threshold_set=false;
     o.db = env("FLASHDU_DB");
-    enum { OPT_DB=256, JSON, BATCH, RESCAN, APPARENT, TOP, HELP, VERSION, SINCE, MINBYTES, FAN, NODE, HOST, REPO, COMMIT, MAXAGE, VECTORS, SCOPE, FRESH, SAMPLE_IDLE };
+    enum { OPT_DB=256, JSON, BATCH, RESCAN, APPARENT, TOP, HELP, VERSION, SINCE, MINBYTES, FAN, FAN_FS, NODE, HOST, REPO, COMMIT, MAXAGE, VECTORS, SCOPE, FRESH, SAMPLE_IDLE };
     static const option longs[] = {
         {"sample-idle",0,nullptr,SAMPLE_IDLE}, {"db",1,nullptr,OPT_DB}, {"json",0,nullptr,JSON},
         {"batch-ms",1,nullptr,BATCH}, {"rescan-sec",1,nullptr,RESCAN},
         {"apparent-size",0,nullptr,APPARENT}, {"top",1,nullptr,TOP},
         {"since",1,nullptr,SINCE}, {"min-bytes",1,nullptr,MINBYTES}, {"fanotify",0,nullptr,FAN},
+        {"fanotify-fs",0,nullptr,FAN_FS},
         {"node",1,nullptr,NODE}, {"host",1,nullptr,HOST}, {"repo",1,nullptr,REPO},
         {"commit",1,nullptr,COMMIT}, {"max-age",1,nullptr,MAXAGE}, {"vectors",1,nullptr,VECTORS},
         {"scope",1,nullptr,SCOPE}, {"require-live",0,nullptr,FRESH},
@@ -147,6 +149,7 @@ Options parse(int argc, char** argv) {
         case MINBYTES: threshold_set=true; o.min_bytes=decimal(optarg); break;
         case SAMPLE_IDLE: o.sample_idle=true; break;
         case FAN: o.fanotify=true; break;
+        case FAN_FS: o.fanotify_fs=true; break;
         case NODE: o.node=optarg; break;
         case HOST: o.hosts.emplace_back(optarg); break;
         case REPO: o.repo=optarg; break;
@@ -193,6 +196,7 @@ Options parse(int argc, char** argv) {
     if (o.top && o.depth >= 0) throw std::runtime_error("--top conflicts with -s and -d");
     if (o.command=="search" && !threshold_set) o.min_bytes=0;
     if (o.sample_idle && o.command!="watch") throw std::runtime_error("--sample-idle requires watch");
+    if (o.fanotify_fs && o.command!="watch") throw std::runtime_error("--fanotify-fs requires watch");
     if (o.fanotify && o.command!="watch") throw std::runtime_error("--fanotify requires watch");
     if (!o.hosts.empty() && o.command!="fleet") throw std::runtime_error("--host requires fleet");
     if (o.command=="fleet" || o.command=="hive" || o.command=="kernel") return o;

@@ -1,4 +1,5 @@
 #include "kernel.hpp"
+#include "fs_events.hpp"
 
 #include <algorithm>
 #include <cerrno>
@@ -130,16 +131,22 @@ int kernel_command(const Options& opt) {
     auto in = inotify_probe(root.fd);
     FD mark(-1);
     auto fan = mount_group(root.fd, mark.fd);
+    FilesystemEvents fs;
+    bool marked = fs.start(root.fd, true, true);
+    if (marked) fs.track(1, root.fd);
+    Probe fsprobe{marked ? "name_to_handle_at" : "filesystem_mark", fs.error_code()};
     auto bpf = bpf_probe();
     if (opt.json) {
         std::printf("{\"inotify\":%s,\"inotify_errno\":%d,\"inotify_stage\":\"%s\","
                     "\"fanotify_mount\":%s,\"fanotify_errno\":%d,\"fanotify_stage\":\"%s\","
+                    "\"fanotify_filesystem\":%s,\"fanotify_fs_errno\":%d,\"fanotify_fs_stage\":\"%s\","
                     "\"ebpf_map\":%s,\"ebpf_errno\":%d,\"ebpf_stage\":\"%s\"}\n",
                     in.flag(), in.err, in.stage, fan.flag(), fan.err, fan.stage,
-                    bpf.flag(), bpf.err, bpf.stage);
+                    fsprobe.flag(), fsprobe.err, fsprobe.stage, bpf.flag(), bpf.err, bpf.stage);
     } else {
         in.print("inotify directory watch");
         fan.print("fanotify mount write notifications");
+        fsprobe.print("fanotify directory handles on one filesystem");
         bpf.print("eBPF temporary array map");
         std::puts("The map probe does not test permission to load or attach tracing programs.");
     }

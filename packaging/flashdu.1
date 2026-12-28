@@ -73,7 +73,12 @@ Reject a local index without a ready watcher.
 For watch, also persist capacity samples during quiet periods. The default keeps idle heartbeats in kernel locks.
 .TP
 .B --fanotify
-For watch, request mount write hints in addition to inotify. Check status for activation.
+For watch, request mount write hints. Check status for activation.
+.TP
+.B --fanotify-fs
+For watch, try a single filesystem mark with directory handles. Requires existing
+permission to watch that filesystem. Falls back to inotify if coverage is lost.
+Check fanotify_fs_active and fanotify_fs_errno with status --json.
 .SH ANALYSIS
 .TP
 .B history [PATH] [--since 24h]

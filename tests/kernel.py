@@ -34,7 +34,7 @@ class KernelTest(unittest.TestCase):
     def test_probe(self):
         report = self.result("kernel", self.root, "--json")
         for flag, prefix in (("inotify", "inotify"), ("fanotify_mount", "fanotify"),
-                             ("ebpf_map", "ebpf")):
+                             ("fanotify_filesystem", "fanotify_fs"), ("ebpf_map", "ebpf")):
             self.assertIsInstance(report[flag], bool)
             self.assertIsInstance(report[prefix + "_errno"], int)
             self.assertEqual(report[flag], report[prefix + "_errno"] == 0, report)
@@ -134,6 +134,57 @@ class KernelTest(unittest.TestCase):
         replacement.write_bytes(b"fresh")
         self.wait_for(inside, replacement)
 
+    def test_filesystem_watch(self):
+        probe = self.result("kernel", self.root, "--json")
+        active = probe["fanotify_filesystem"]
+        if os.environ.get("FLASHDU_REQUIRE_FS_MARK"):
+            self.assertTrue(active, probe)
+        info = self.start("--fanotify-fs")
+        self.assertEqual(info["fanotify_fs_active"], int(active), info)
+        self.assertEqual(info["fanotify_fs_errno"] == 0, active, info)
+        self.assertEqual(info["watches"], int(not active), info)
+        if not active:
+            self.assertIn("switching to inotify", self.log.read_text())
+
+        def converged(size, items, directories):
+            deadline = time.monotonic() + 6
+            while time.monotonic() < deadline:
+                data = self.result("status", "--json")
+                if (data["state"], data["apparent"], data["items"]) == ("ready", size, items):
+                    self.assertEqual(data["fanotify_fs_active"], int(active), data)
+                    self.assertEqual(data["fanotify_fs_directories"], directories if active else 0)
+                    self.assertEqual(data["watches"], 0 if active else directories)
+                    if active:
+                        self.assertGreater(data["fanotify_fs_hits"], 0)
+                    return
+                time.sleep(.03)
+            self.fail(f"Filesystem watcher did not converge: {data} {self.log.read_text()}")
+
+        child = self.root / "child"
+        child.mkdir()
+        (child / "leaf").write_bytes(b"initial")
+        converged(7, 3, 2)
+        child = child.rename(self.root / "renamed")
+        (child / "leaf").write_bytes(b"new")
+        converged(3, 3, 2)
+        (child / "leaf").write_bytes(b"changed")
+        converged(7, 3, 2)
+        (child / "leaf").unlink()
+        child.rmdir()
+        converged(0, 1, 1)
+
+    def test_filesystem_records(self):
+        fixture = self.base / "fs-records"
+        command = shlex.split(os.environ.get("CXX", "c++")) + [
+            "-std=c++17", "-D_FILE_OFFSET_BITS=64", "-I", "src",
+            "tests/fs_events.cpp", "src/fs_events.cpp", "src/db.cpp",
+            "-Wl,--wrap=fanotify_init,--wrap=fanotify_mark,--wrap=name_to_handle_at",
+            "-l:libsqlite3.so.0", "-o", fixture]
+        if "ASAN_OPTIONS" in os.environ:
+            command += ["-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-no-pie"]
+        subprocess.run(command, check=True, cwd=PROJECT, timeout=120)
+        subprocess.run([fixture, self.root], check=True, timeout=5, capture_output=True)
+
     def test_record_handling_without_privileges(self):
         inside = self.root / "inside"
         outside = self.base / "outside"
@@ -142,7 +193,7 @@ class KernelTest(unittest.TestCase):
         fixture = self.base / "records"
         compile_cmd = shlex.split(os.environ.get("CXX", "c++")) + [
             "-std=c++17", "-D_FILE_OFFSET_BITS=64", "-I", "src",
-            "extras/kernel/records.cpp", "src/kernel.cpp", "src/db.cpp",
+            "extras/kernel/records.cpp", "src/kernel.cpp", "src/fs_events.cpp", "src/db.cpp",
             "-Wl,--wrap=fanotify_init,--wrap=fanotify_mark", "-l:libsqlite3.so.0", "-o", fixture]
         subprocess.run(compile_cmd, check=True, cwd=PROJECT, timeout=120)
         test = subprocess.run([fixture, self.root, inside, outside], capture_output=True, timeout=5)

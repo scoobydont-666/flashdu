@@ -1,6 +1,6 @@
 # Linux event coverage
 
-Flashdu uses inotify for directory changes. Add fanotify when a file inside
+By default Flashdu uses inotify for directory changes. Add fanotify when a file inside
 the indexed tree also has a name elsewhere on the same mount. A write through
 that other name can escape every directory watch in the tree. The mount
 notification lets Flashdu refresh the indexed inode in the next batch.
@@ -22,6 +22,7 @@ feature is unavailable. An invalid directory or invocation fails.
 |---|---|
 | `inotify` | Add one directory watch on the specified root |
 | `fanotify_mount` | Initialize a notification group and install a write mark on the containing mount |
+| `fanotify_filesystem` | Install one filesystem mark and identify the root by handle |
 | `ebpf_map` | Create an unpinned one-entry array map, update its counter and read it back |
 
 For failures, consult the corresponding `*_stage` and numeric `*_errno` fields.
@@ -29,6 +30,30 @@ For example, `fanotify_errno=1` denotes `EPERM`. A mount mark normally needs
 `CAP_SYS_ADMIN`. Flashdu never requests additional privileges. An available
 eBPF map establishes map access only. Loading a program and attaching to a
 tracepoint have separate requirements.
+
+## Watch a large directory tree with a single mark
+
+```sh
+flashdu watch /data --fanotify-fs
+flashdu status --json
+```
+
+On supported Linux filesystems, this mode places one `FAN_MARK_FILESYSTEM`
+mark and maps parent directory handles to indexed IDs. It avoids consuming an
+inotify watch per directory. It still needs memory for those identities and
+receives traffic from the whole filesystem. Flashdu discards names outside the
+indexed tree. Use this only where the watcher is already authorized for that
+scope. The shipped services retain their restricted capabilities and use
+inotify. Flashdu never raises its own privileges.
+
+Look for `fanotify_fs_active=1`, `watches=0` and a nonzero
+`fanotify_fs_directories` in a ready watcher. Compare `fanotify_fs_hits` with
+`fanotify_fs_events` to estimate irrelevant traffic. Unsupported marks fall
+back to inotify at startup. Identity failures, overflow or a lost stream
+trigger a fresh traversal with inotify. Inspect `fanotify_fs_errno`,
+`fanotify_fs_overflows` and the resulting coverage state. A restart retries
+the mark. The separate `--fanotify` option below can be combined with this mode
+to cover writes through aliases elsewhere on the mount.
 
 ## Enable write hints
 
@@ -38,7 +63,7 @@ flashdu watch "$HOME" --fanotify
 
 In a second shell, inspect `flashdu status --json`. If the mark is unavailable,
 the watcher prints a warning once and continues using inotify. The default
-watch mode never requests fanotify. Neither watch mode invokes eBPF.
+watch mode never requests fanotify. No watch mode invokes eBPF.
 
 | State field | Interpretation |
 |---|---|

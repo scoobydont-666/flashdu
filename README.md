@@ -107,7 +107,7 @@ a trend. Fleet collection is opt-in.
 
 ## Under the hood
 
-1. **Walk once.** A C++17 writer sets an inotify watch before reading each
+1. **Walk once.** By default a C++17 writer sets an inotify watch before reading each
    directory. A SQLite graph links parents, names and file identities. It
    stores distinct inode counts and allocated and apparent sizes by directory.
 2. **Update changed paths.** Events for a name coalesce within a 100 ms
@@ -126,6 +126,10 @@ Flashdu stays on one mount per index and treats symlinks as leaves.
 Each subtree counts a hard-linked file once. Two sibling totals can share
 a file, so adding them can overstate their parent's size. Snapshots,
 reflinks and open deleted files can affect free space independently.
+
+For trees that exceed the host's inotify budget, see the
+[optional single filesystem mark](docs/kernel.md#watch-a-large-directory-tree-with-a-single-mark)
+and its permissions and fallback behavior.
 
 A normal change usually appears within one batch plus I/O time. A heavy
 import, watch exhaustion or a full rebuild can take longer. Inspect

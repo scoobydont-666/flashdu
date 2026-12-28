@@ -14,7 +14,7 @@ struct Options {
     bool json = false, human = false, apparent = false, all = false, zero = false;
     int depth = -1, top = 0, batch_ms = 100, rescan_sec = 3600;
     int64_t block = 1024, min_bytes=1, since_ms=0;
-    bool fanotify=false, require_live=false, sample_idle=false;
+    bool fanotify=false, fanotify_fs=false, require_live=false, sample_idle=false;
     std::string node, repo, commit, vectors, scope;
     std::vector<std::string> hosts;
     int max_age=120;

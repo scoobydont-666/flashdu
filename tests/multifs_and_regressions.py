@@ -86,6 +86,12 @@ class Regression(unittest.TestCase):
     def test_idle_writes_and_pulse(self):
         self.start()
         files = [self.db, Path(str(self.db)+"-wal"), self.live]
+        # A reader may observe the first COMMIT before the startup checkpoint
+        # or briefly pin it. Require WAL reclamation before the idle window.
+        deadline = time.monotonic() + 10
+        while files[1].stat().st_size and time.monotonic() < deadline:
+            time.sleep(.05)
+        self.assertEqual(files[1].stat().st_size, 0)
         before = [p.stat().st_mtime_ns for p in files]
         time.sleep(6)
         self.assertEqual(before, [p.stat().st_mtime_ns for p in files])

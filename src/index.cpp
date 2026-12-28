@@ -1,6 +1,7 @@
 #include "common.hpp"
 #include "timeline.hpp"
 #include "kernel.hpp"
+#include "fs_events.hpp"
 #include "live.hpp"
 #include "service.hpp"
 #include "sqlite_api.hpp"
@@ -108,6 +109,7 @@ class Index {
     Stmt insert, update, fetch, erase, peers, refresh, children, clear, relink;
     Fd root, notify;
     FanJournal fan;
+    FilesystemEvents fs_events;
     LiveStore cache;
     Service service;
     bool checkpoint_pending=false;
@@ -373,6 +375,7 @@ void Index::change_dir(ID id, ID target, const string& name) {
             clear.bind(1,p).run();
             auto& gone=dirs.at(p);
             cache.forget(gone);
+            fs_events.forget(p);
             if (gone.wd>=0) {
                 watches.erase(gone.wd);
                 inotify_rm_watch(notify.fd,gone.wd);
@@ -409,6 +412,10 @@ void Index::change_dir(ID id, ID target, const string& name) {
 }
 void Index::listen(ID id, int fd) {
     if (!live || exhausted) return;
+    if (fs_events.fd()>=0) {
+        if (!fs_events.track(id,fd)) throw Retry{"filesystem mark cannot track directory",true};
+        return;
+    }
     // Watch the already opened inode before reading the first directory entry.
     string path="/proc/self/fd/"+to_string(fd);
     int wd=inotify_add_watch(notify.fd,path.c_str(),MASK);
@@ -487,6 +494,19 @@ void Index::walk(int fd, ID parent, const string& name) {
 void Index::drain() {
     service.tick();
     if (!fan.drain(db,recheck)) throw Retry{"fanotify stream lost",true};
+    if (fs_events.fd()>=0) {
+        bool ok=fs_events.drain([&](ID dir,const string& name,uint32_t mask){
+            if (name.empty()) {
+                if (dir==1 && (mask & (IN_DELETE_SELF|IN_MOVE_SELF))) check_root();
+                if (mask & IN_ATTRIB) pending[dir];
+            } else if (!internal(dir,name)) {
+                ++events;
+                pending[dir][name]|=mask;
+            }
+        });
+        if (!ok) throw Retry{"filesystem mark lost, rebuilding with inotify",true};
+        return;
+    }
     alignas(inotify_event) char buf[65536];
     // Limit each drain pass so a sustained producer cannot starve commits.
     for (int pass=0;pass<32 && !stopping;++pass) {
@@ -660,6 +680,7 @@ void Index::check_root() {
 void Index::publish(const string& state, const string& reason) {
     if (live && !live_api::pulse(db.writer)) system_error("publish writer heartbeat");
     fan.publish(db);
+    fs_events.publish(db);
     db.put("state",state);
     db.put("reason",reason);
     db.put("pid",to_string(state!="snapshot" && state!="stopped" ? getpid() : 0));
@@ -713,8 +734,10 @@ void Index::rebuild(const string& reason) {
     if (live) {
         fan.start(root.fd,opt.fanotify);
         notify.reset();
-        notify.reset(inotify_init1(IN_NONBLOCK|IN_CLOEXEC));
-        if (notify.fd<0) system_error("inotify_init1");
+        if (!fs_events.start(root.fd,opt.fanotify_fs)) {
+            notify.reset(inotify_init1(IN_NONBLOCK|IN_CLOEXEC));
+            if (notify.fd<0) system_error("inotify_init1");
+        }
     }
     db.exec("BEGIN IMMEDIATE");
     timeline_before_rebuild(db);
@@ -772,12 +795,16 @@ void Index::loop() {
             std::chrono::duration_cast<std::chrono::milliseconds>(deadline-now).count()+1,1,timeout);
         if (!timers.empty()) timeout=std::clamp<int64_t>(
             std::chrono::duration_cast<std::chrono::milliseconds>(timers.begin()->first-now).count()+1,1,timeout);
-        pollfd fds[]={{notify.fd,POLLIN,0},{fan.fd(),POLLIN,0}};
-        int r=poll(fds,2,timeout);
+        pollfd fds[]={{notify.fd,POLLIN,0},{fan.fd(),POLLIN,0},{fs_events.fd(),POLLIN,0}};
+        int r=poll(fds,3,timeout);
         if (r<0 && errno!=EINTR) system_error("poll");
         if (r>0) {
             if (fds[0].revents&(POLLERR|POLLHUP|POLLNVAL)) throw Retry{"watch stream lost",true};
-            if ((fds[0].revents&POLLIN) || fds[1].revents) drain();
+            if (fds[2].revents&(POLLERR|POLLHUP|POLLNVAL)) {
+                fs_events.lost(EIO);
+                throw Retry{"filesystem mark lost, rebuilding with inotify",true};
+            }
+            if ((fds[0].revents&POLLIN) || fds[1].revents || fds[2].revents) drain();
         }
     }
 }
@@ -832,6 +859,7 @@ int Index::run() {
     cache.reset();
     db.exec("BEGIN IMMEDIATE");
     fan.start(-1,false);
+    fs_events.start(-1,false);
     publish("stopped",problem);
     db.exec("COMMIT");
     return live ? 0 : 130;

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# Disposable loop devices on a dedicated Ubuntu hosted VM. Tests run unprivileged.
+# Disposable loop devices on a dedicated Ubuntu hosted VM. Only the isolated mark test needs root.
 set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && $EUID != 0 ]] || {
     echo "This mount fixture requires a disposable GitHub-hosted runner." >&2
@@ -49,6 +49,10 @@ for fs in ext4 xfs overlay; do
 done
 
 if [[ $target == test ]]; then
+    # Only this fixture uses the extra privileges needed for a filesystem
+    # mark. The watched root and the database live on a disposable volume.
+    sudo env TMPDIR="$base/ext4/tests" FLASHDU_REQUIRE_FS_MARK=1 \
+        python3 tests/kernel.py KernelTest.test_filesystem_watch
     # GNU du -x implementations vary when non-directories have another dev.
     # This tree has no nested mounts, so compare with GNU du without -x.
     root="$base/split"

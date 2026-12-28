@@ -319,7 +319,9 @@ int status(DB& db, const Options& opt) {
         for (const char* key : {"pid", "heartbeat", "updated", "watches", "errors", "overflows",
                                 "generation", "last_scan_ms", "events", "skipped",
                                 "fanotify_active", "fanotify_errno", "fanotify_events", "fanotify_hits",
-                                "fanotify_overflows", "search_index", "move_count", "last_move_ns",
+                                "fanotify_overflows", "fanotify_fs_active", "fanotify_fs_errno",
+                                "fanotify_fs_events", "fanotify_fs_hits", "fanotify_fs_overflows",
+                                "fanotify_fs_directories", "search_index", "move_count", "last_move_ns",
                                 "move_total_ns", "allocation_checks"}) {
             out += ",\"";
             out += key;
@@ -334,7 +336,7 @@ int status(DB& db, const Options& opt) {
         out += "Last update " + (s.age < 0 ? "unknown" : std::to_string(s.age) + " ms ago");
         out += ", heartbeat " + (s.heartbeat_age < 0 ? "unknown" : std::to_string(s.heartbeat_age) + " s ago");
         out += ", scan " + std::to_string(s.number("last_scan_ms")) + " ms\n";
-        for (const char* key : {"generation", "pid", "watches", "events", "overflows", "errors", "skipped", "fanotify_active", "fanotify_errno"}) {
+        for (const char* key : {"generation", "pid", "watches", "events", "overflows", "errors", "skipped", "fanotify_active", "fanotify_errno", "fanotify_fs_active", "fanotify_fs_errno"}) {
             out += key;
             out += " " + std::to_string(s.number(key)) + "  ";
         }
