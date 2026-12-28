@@ -10,6 +10,7 @@ OWNER, USER_ID = "scoobydont-666", 262070388
 REPO, REPO_ID = OWNER + "/flashdu", 1514936639
 BASE = "repos/" + REPO
 SETS = BASE + "/rulesets"
+EXISTING_MAIN = 30694366  # Owner-managed independently. Never count this as either safeguard.
 CLASSIC = BASE + "/branches/main/protection"
 CHECK = {"context": "Build and test", "integration_id": 15368}
 
@@ -85,6 +86,9 @@ def check_detail(actual, wanted):
     for rule in wanted["rules"]:
         params = rules[rule["type"]]
         for key, value in rule.get("parameters", {}).items():
+            # GitHub may omit the upstream-sync parameter on non-forks.
+            if key == "update_allows_fetch_and_merge" and key not in params:
+                continue
             require(params.get(key) == value, f"Check {key} for {name}")
 
 
@@ -97,7 +101,28 @@ def inspect():
             and not repo["archived"], "Repository identity, visibility or permissions changed")
     require(api(CLASSIC) is None, "Inspect existing classic protection on main")
     found, expected = {}, []
+    owner_set = False
     for row in pages(SETS):
+        if row["id"] == EXISTING_MAIN:
+            # Preserve the owner's independent policy. Bypasses in it do not
+            # bypass either new ruleset. Still require its update gate to
+            # permit this owner to merge a reviewed PR, or stop for inspection.
+            detail = api(f"{SETS}/{EXISTING_MAIN}")
+            require(not owner_set and detail["id"] == EXISTING_MAIN
+                    and detail["source_type"] == "Repository" and detail["source"].lower() == REPO
+                    and detail["name"] == "main" and detail["target"] == "branch"
+                    and detail["enforcement"] == "active"
+                    and detail["conditions"] == {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}},
+                    "Inspect the existing main ruleset before layering policy")
+            owner_set = True
+            types = [rule["type"] for rule in detail["rules"]]
+            if "update" in types:
+                require(detail.get("current_user_can_bypass") in ("always", "pull_requests_only", "pull_request"),
+                        "Existing update rule may prevent the owner merging a reviewed PR")
+            expected.extend((EXISTING_MAIN, t) for t in types)
+            print("Preserving the owner-managed main ruleset. Its exceptions do not satisfy verification.",
+                  file=sys.stderr)
+            continue
         for wanted in POLICIES:
             name = wanted["name"]
             if row["name"].casefold() != name.casefold():

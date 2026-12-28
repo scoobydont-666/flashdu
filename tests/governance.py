@@ -114,6 +114,42 @@ class Governance(unittest.TestCase):
         self.invoke("--apply", expect=1)
         self.assertFalse(self.rules)
 
+    def test_owner_managed_set_is_preserved_and_never_sufficient(self):
+        existing = {"id": 30694366, "name": "main", "source_type": "Repository",
+                    "source": self.repo["full_name"], "target": "branch", "enforcement": "active",
+                    "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}},
+                    "current_user_can_bypass": "always",
+                    "bypass_actors": [{"actor_type": "RepositoryRole", "actor_id": 5, "bypass_mode": "always"}],
+                    "rules": [{"type": name} for name in
+                              ["creation", "update", "pull_request", "non_fast_forward", "deletion", "code_quality"]]}
+        self.rules[existing["id"]] = existing
+        self.invoke("--verify", expect=1)
+        with patch.dict(existing, {"current_user_can_bypass": "never"}):
+            self.invoke("--apply", expect=1)
+        with patch.dict(existing, {"name": "changed"}):
+            self.invoke("--apply", expect=1)
+        self.assertEqual(len(self.rules), 1)
+        original = json.dumps(existing)
+        self.invoke("--apply")
+        self.assertEqual(len(self.rules), 3)
+        self.assertEqual(json.dumps(self.rules[existing["id"]]), original)
+        self.assertEqual(sum(method == "POST" for method, _ in self.calls), 2)
+        self.invoke("--verify")
+        # A broader bypass of the independent review gate must never pass.
+        self.rules[11]["bypass_actors"] = existing["bypass_actors"]
+        self.invoke("--verify", expect=1)
+
+    def test_update_parameters_and_owner_only_actor(self):
+        self.invoke("--apply")
+        rule = self.rules[11]["rules"][0]
+        rule.pop("parameters")
+        self.invoke("--verify")
+        rule["parameters"] = {"update_allows_fetch_and_merge": True}
+        self.invoke("--verify", expect=1)
+        self.rules[11]["bypass_actors"][0]["bypass_mode"] = "always"
+        rule["parameters"] = {"update_allows_fetch_and_merge": False}
+        self.invoke("--verify", expect=1)
+
     def test_actor_rejected_and_resume(self):
         self.rejected = True
         result = self.invoke("--apply", expect=1)

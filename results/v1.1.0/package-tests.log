@@ -11,7 +11,7 @@ test_top_and_lossless_paths (__main__.FlashduTest.test_top_and_lossless_paths) .
 test_watch_open_writes_truncation_and_atomic_replace (__main__.FlashduTest.test_watch_open_writes_truncation_and_atomic_replace) ... ok
 
 ----------------------------------------------------------------------
-Ran 10 tests in 6.044s
+Ran 10 tests in 6.099s
 
 OK
 python3 tests/churn.py
@@ -20,14 +20,14 @@ test_seeded_batches (__main__.Churn.test_seeded_batches) ... ok
 test_write_then_remove_hard_link (__main__.Churn.test_write_then_remove_hard_link) ... ok
 
 ----------------------------------------------------------------------
-Ran 3 tests in 3.341s
+Ran 3 tests in 2.414s
 
 OK
 python3 tests/overflow.py
 test_rebuild_and_rearm (__main__.Overflow.test_rebuild_and_rearm) ... ok
 
 ----------------------------------------------------------------------
-Ran 1 test in 0.430s
+Ran 1 test in 0.340s
 
 OK
 python3 tests/live.py
@@ -40,14 +40,14 @@ test_stalled_reader_does_not_block_writes (__main__.Live.test_stalled_reader_doe
 test_unrelated_cache_file_is_preserved (__main__.Live.test_unrelated_cache_file_is_preserved) ... ok
 
 ----------------------------------------------------------------------
-Ran 7 tests in 4.177s
+Ran 7 tests in 3.967s
 
 OK
 python3 tests/startup.py
 test_move_during_scan (__main__.Bootstrap.test_move_during_scan) ... ok
 
 ----------------------------------------------------------------------
-Ran 1 test in 0.813s
+Ran 1 test in 1.092s
 
 OK
 python3 tests/kernel.py
@@ -57,7 +57,7 @@ test_record_handling_without_privileges (__main__.KernelTest.test_record_handlin
 test_requested_mode (__main__.KernelTest.test_requested_mode) ... ok
 
 ----------------------------------------------------------------------
-Ran 4 tests in 4.886s
+Ran 4 tests in 4.077s
 
 OK
 python3 tests/storage.py
@@ -71,7 +71,7 @@ test_multiple_groups_per_size_and_distinct_size_filter (__main__.Storage.test_mu
 test_symlink_replacement_to_the_same_inode_is_rejected (__main__.Storage.test_symlink_replacement_to_the_same_inode_is_rejected) ... ok
 
 ----------------------------------------------------------------------
-Ran 8 tests in 0.804s
+Ran 8 tests in 0.759s
 
 OK
 python3 tests/timeline.py
@@ -82,7 +82,7 @@ test_real_volume_sample (__main__.Timeline.test_real_volume_sample) ... ok
 test_upgrade_existing_v1 (__main__.Timeline.test_upgrade_existing_v1) ... ok
 
 ----------------------------------------------------------------------
-Ran 5 tests in 1.206s
+Ran 5 tests in 0.914s
 
 OK
 python3 tests/intelligence.py
@@ -95,7 +95,7 @@ test_unicode_search_and_threshold (__main__.Intelligence.test_unicode_search_and
 test_vector_loading_uses_fresh_snapshot (__main__.Intelligence.test_vector_loading_uses_fresh_snapshot) ... ok
 
 ----------------------------------------------------------------------
-Ran 7 tests in 2.685s
+Ran 7 tests in 1.295s
 
 OK
 python3 tests/observable.py
@@ -105,7 +105,7 @@ test_dashboard_and_rule_contracts (__main__.Observability.test_dashboard_and_rul
 test_forecast_metric_contract (__main__.Observability.test_forecast_metric_contract) ... ok
 
 ----------------------------------------------------------------------
-Ran 4 tests in 1.910s
+Ran 4 tests in 1.707s
 
 OK
 python3 tests/governance.py
@@ -113,9 +113,11 @@ test_actor_rejected_and_resume (__main__.Governance.test_actor_rejected_and_resu
 test_changed_identity_or_visibility (__main__.Governance.test_changed_identity_or_visibility) ... ok
 test_conflicting_protections (__main__.Governance.test_conflicting_protections) ... ok
 test_offline_default_verify_and_idempotent_apply (__main__.Governance.test_offline_default_verify_and_idempotent_apply) ... ok
+test_owner_managed_set_is_preserved_and_never_sufficient (__main__.Governance.test_owner_managed_set_is_preserved_and_never_sufficient) ... ok
 test_readback_failure_and_drift_stop_before_next_write (__main__.Governance.test_readback_failure_and_drift_stop_before_next_write) ... ok
+test_update_parameters_and_owner_only_actor (__main__.Governance.test_update_parameters_and_owner_only_actor) ... ok
 
 ----------------------------------------------------------------------
-Ran 5 tests in 0.010s
+Ran 7 tests in 0.035s
 
 OK
